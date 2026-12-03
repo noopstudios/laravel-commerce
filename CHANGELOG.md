@@ -2,6 +2,12 @@
 
 Todas as alterações relevantes deste pacote ficam aqui. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/).
 
+## 0.1.3 — 2026-12-03
+
+### Alterado
+
+- Aceita também `noopstudios/laravel-moloni` `^0.2` (além de `^0.1.2`), para instalar ao lado de projetos que já usam a 0.2.
+
 ## 0.1.2 — 2026-11-21
 
 ### Alterado
