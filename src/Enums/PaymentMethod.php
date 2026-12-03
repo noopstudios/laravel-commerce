@@ -11,6 +11,7 @@ enum PaymentMethod: string
     case Mbway = 'mbway';
     case Transfer = 'transfer';
     case Cash = 'cash';
+    case Check = 'check';
 
     public function getLabel(): string
     {
@@ -19,6 +20,8 @@ enum PaymentMethod: string
             self::Mbway => 'MB WAY',
             self::Transfer => __('Bank transfer'),
             self::Cash => __('Cash'),
+            // Not 'Check': a host translation of that key may mean "Verify".
+            self::Check => __('Cheque'),
         };
     }
 }

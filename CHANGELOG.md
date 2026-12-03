@@ -2,6 +2,22 @@
 
 Todas as alterações relevantes deste pacote ficam aqui. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/).
 
+## 0.2.0 — 2026-12-03
+
+### Adicionado
+
+- Suporte a PostgreSQL (em `READ COMMITTED`) além de MySQL/MariaDB, com a suite e os testes de bloqueios a correr também em PostgreSQL no CI.
+- `Commerce::multibanco()` aceita `$expiresOn`: a referência vale até ao fim desse dia em Lisboa; sem ele vale o `multibanco_days` do EuPago. Uma referência pendente válida do mesmo valor volta sem mudar a validade.
+- `PaymentMethod::Check` (cheque): a chave `check` tem de estar mapeada nos métodos de pagamento do Moloni.
+- `Commerce::importPayment()` e `PaymentSource::Import`, para pagamentos anteriores ao pacote: exige faturas ou faturas-recibo adotadas, é idempotente pelo `externalId`, nunca pede documentos, não dispara `PayableSettled` e põe a data do pagamento em `paid_at` da `Order` que fica paga.
+
+### Alterado
+
+- `Commerce::voidPayment()` aceita também pagamentos importados e recusa sempre que uma encomenda do pagamento tem uma fatura-recibo viva (em qualquer circuito, não só no A).
+- O pacote passa a exigir `noopstudios/laravel-moloni` `^0.2` e, se usado, `noopstudios/laravel-eupago` `^0.2` (conflito com versões anteriores).
+- `allocateLocked()` ganha um parâmetro final com valor por omissão (interno, sem impacto na API pública).
+- **Ao atualizar:** a ação **Registar pagamento** do Filament passa a oferecer Cheque. Mapeia a chave `check` em `payment_methods` nas definições do Moloni; sem ela, o pedido do recibo de um pagamento em cheque falha (o pagamento fica registado na mesma).
+
 ## 0.1.3 — 2026-12-03
 
 ### Alterado

@@ -14,8 +14,8 @@ use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Models\InvoiceDocument;
 
 /**
- * Voids a payment recorded by hand (Commerce::voidPayment()): the orders it paid owe it again. Not
- * while a live receipt of it exists: cancel the receipt in Moloni first.
+ * Voids a payment recorded by hand or imported (Commerce::voidPayment()): the orders it paid owe it
+ * again. Not while a live receipt of it exists: cancel the receipt in Moloni first.
  */
 class VoidPaymentAction extends Action
 {
@@ -35,7 +35,7 @@ class VoidPaymentAction extends Action
             ->icon(Heroicon::OutlinedNoSymbol)
             ->color('danger')
             ->visible(fn (?Payment $record): bool => $record !== null
-                && $record->source === PaymentSource::Manual
+                && in_array($record->source, [PaymentSource::Manual, PaymentSource::Import], true)
                 && $record->voided_at === null
                 && ! self::hasLiveReceipt($record))
             ->requiresConfirmation()
