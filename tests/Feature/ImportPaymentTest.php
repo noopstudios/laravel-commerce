@@ -1,10 +1,14 @@
 <?php
 
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Facades\Schema;
 use Noop\Commerce\Billing;
+use Noop\Commerce\Contracts\Payable;
 use Noop\Commerce\Enums\BillingFlow;
 use Noop\Commerce\Enums\OrderStatus;
 use Noop\Commerce\Enums\PaymentMethod;
@@ -15,6 +19,7 @@ use Noop\Commerce\Facades\Commerce;
 use Noop\Commerce\Models\Order;
 use Noop\Commerce\Models\Payment;
 use Noop\Commerce\Models\PaymentAllocation;
+use Noop\Commerce\Tests\Fixtures\Booking;
 use Noop\Commerce\Tests\Fixtures\User;
 use Noop\Moloni\Actions\AdoptDocument;
 use Noop\Moloni\Data\KnownDocument;
@@ -72,7 +77,7 @@ function importAdoptReceipt(Payment $payment, InvoiceDocument $invoice, int $cen
 }
 
 /**
- * @param  array<array{0: Order, 1: int}>  $allocations
+ * @param  array<array{0: Model&Payable, 1: int}>  $allocations
  */
 function importPaid(array $allocations, string $externalId = 'crm-1'): Payment
 {
@@ -115,6 +120,28 @@ it('imports a payment of an adopted document and never requests one', function (
     'circuit B, in full' => [BillingFlow::InvoiceFirst, DocumentType::Invoice, 1230, OrderStatus::Paid],
     'circuit A' => [BillingFlow::PayFirst, DocumentType::InvoiceReceipt, 1230, OrderStatus::Paid],
 ]);
+
+it('imports the payment of a host payable that is not an order, and never requests a document', function () {
+    Event::fake([PayableSettled::class]);
+    Schema::create('bookings', function (Blueprint $table) {
+        $table->id();
+        $table->string('status');
+        $table->timestamps();
+    });
+    $booking = Booking::query()->create();
+    Moloni::adoptKnown(new KnownDocument(DocumentType::InvoiceReceipt, 500, 1, 'LEGACY-BK', 'FR/1', 1230, '509999999', now()), $booking);
+
+    importPaid([[$booking, 1230]]);
+
+    expect(PaymentAllocation::query()->count())->toBe(1)
+        ->and(Commerce::dueCents($booking))->toBe(0);
+
+    app(Billing::class)->sync($booking, retryFailed: true);
+    expect(Artisan::call('commerce:recover'))->toBe(0);
+
+    expect(InvoiceDocument::query()->count())->toBe(1);
+    Event::assertNotDispatched(PayableSettled::class);
+});
 
 it('requests no receipt for an imported payment once its adopted receipt is voided', function () {
     $order = importOrder();
