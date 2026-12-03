@@ -155,9 +155,15 @@ class Commerce
     public function importPayment(array $allocations, PaymentMethod $method, CarbonInterface $paidAt, string $externalId, ?string $notes = null): Payment
     {
         $allocations = array_values($allocations);
+        $externalId = trim($externalId);
 
-        if (trim($externalId) === '') {
+        if ($externalId === '') {
             throw new CommerceException('An imported payment needs its external id.');
+        }
+
+        // idempotency_key is a 255-character column and the key is prefixed with "import:".
+        if (mb_strlen($externalId) > 248) {
+            throw new CommerceException('The external id of an imported payment is at most 248 characters.');
         }
 
         if ($allocations === []) {
@@ -195,7 +201,14 @@ class Commerce
                     $this->assertAdopted($payable);
                     $this->assertPayable($payable, $allocations[$i][1], $due, count($locked));
                 }
-            }, settledEvent: false);
+            }, settledEvent: false, afterAllocation: function (array $locked) use ($paidAt) {
+                // onDueChanged() stamps now(); an imported payment keeps its own date.
+                foreach ($locked as $payable) {
+                    if ($payable instanceof Order && $payable->status === OrderStatus::Paid) {
+                        $payable->forceFill(['paid_at' => $paidAt])->save();
+                    }
+                }
+            });
         } catch (UniqueConstraintViolationException $e) {
             return $this->replayedImport($this->committedFirst($idempotencyKey, $e), $externalId, $allocations);
         }
@@ -440,15 +453,16 @@ class Commerce
      * @param  list<array{0: Model&Payable, 1: int}>  $allocations
      * @param  array<string, mixed>  $attributes
      * @param  Closure(list<Model&Payable>): void  $check  Gets the locked payables, in the order given.
+     * @param  (Closure(list<Model&Payable>): void)|null  $afterAllocation  Same payables, once allocated, in the same transaction.
      *
      * @throws UniqueConstraintViolationException When a payment with the same key committed first.
      */
-    private function insertPayment(array $allocations, array $attributes, Closure $check, bool $settledEvent = true): Payment
+    private function insertPayment(array $allocations, array $attributes, Closure $check, bool $settledEvent = true, ?Closure $afterAllocation = null): Payment
     {
         $payables = array_column($allocations, 0);
         $connection = $payables[0]->getConnection();
 
-        return $connection->transaction(function () use ($allocations, $payables, $attributes, $check, $settledEvent) {
+        return $connection->transaction(function () use ($allocations, $payables, $attributes, $check, $settledEvent, $afterAllocation) {
             $locked = $this->lockPayables($payables);
 
             $payment = new Payment([
@@ -464,6 +478,8 @@ class Commerce
             foreach ($locked as $i => $payable) {
                 $this->allocateLocked($payment, $payable, $allocations[$i][1], $settledEvent);
             }
+
+            $afterAllocation?->__invoke($locked);
 
             return $payment;
         }, self::attempts($connection));
@@ -493,7 +509,7 @@ class Commerce
             throw new CommerceException("The payment imported as {$externalId} was voided and cannot be imported again.");
         }
 
-        $requested = array_map(fn (array $allocation) => [$allocation[0]->getMorphClass(), (string) $allocation[0]->getKey(), $allocation[1]], $allocations);
+        $requested = array_map(fn (array $allocation) => [$allocation[0]->getMorphClass(), (string) $allocation[0]->getKey(), (int) $allocation[1]], $allocations);
         // A locking read: under a host transaction's older snapshot (REPEATABLE READ) a plain read
         // would miss the allocations of a payment committed while this call waited.
         $recorded = $existing->allocations()->lockForUpdate()->get()

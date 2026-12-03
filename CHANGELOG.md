@@ -9,7 +9,7 @@ Todas as alterações relevantes deste pacote ficam aqui. O formato segue o [Kee
 - Suporte a PostgreSQL (em `READ COMMITTED`) além de MySQL/MariaDB, com a suite e os testes de bloqueios a correr também em PostgreSQL no CI.
 - `Commerce::multibanco()` aceita `$expiresOn`: a referência vale até ao fim desse dia em Lisboa; sem ele vale o `multibanco_days` do EuPago. Uma referência pendente válida do mesmo valor volta sem mudar a validade.
 - `PaymentMethod::Check` (cheque): a chave `check` tem de estar mapeada nos métodos de pagamento do Moloni.
-- `Commerce::importPayment()` e `PaymentSource::Import`, para pagamentos anteriores ao pacote: exige faturas ou faturas-recibo adotadas, é idempotente pelo `externalId`, nunca pede documentos e não dispara `PayableSettled`.
+- `Commerce::importPayment()` e `PaymentSource::Import`, para pagamentos anteriores ao pacote: exige faturas ou faturas-recibo adotadas, é idempotente pelo `externalId`, nunca pede documentos, não dispara `PayableSettled` e põe a data do pagamento em `paid_at` da `Order` que fica paga.
 
 ### Alterado
 

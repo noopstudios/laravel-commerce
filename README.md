@@ -409,6 +409,7 @@ A ordem importa: um recibo adotado antes, com outro `invoiceable`, já não se r
 - **Nunca pede documentos:** `Billing::sync()` e `commerce:recover` ignoram pagamentos com `source = import`. Não dispara `PayableSettled`; o `onDueChanged()` corre como de costume.
 - **Idempotente pelo `externalId`:** repetir com as mesmas imputações devolve o pagamento já importado; com outras imputações, ou se foi anulado, lança `CommerceException` (numa repetição em lote, conta-se como ignorado).
 - Não faz chamadas externas: pode correr dentro de uma transação tua.
+- A `Order` do pacote que fica paga recebe a data do pagamento como `paid_at`; um `Payable` próprio só é avisado da nova dívida em `onDueChanged()` (sem data).
 - Anula-se com `voidPayment()`, como um manual.
 - Uma importação parcial numa encomenda com uma FR adotada e viva não se anula nem se volta a importar com outras imputações: anula primeiro a FR no Moloni.
 - No circuito B, se a fatura adotada de uma `Order` do pacote for anulada mais tarde, **Emitir documentos** (`Billing::sync($order, retryFailed: true)`) pede uma fatura nova: anula primeiro o pagamento importado.

@@ -121,6 +121,26 @@ it('imports a payment of an adopted document and never requests one', function (
     'circuit A' => [BillingFlow::PayFirst, DocumentType::InvoiceReceipt, 1230, OrderStatus::Paid],
 ]);
 
+it('stamps the order with the date of the imported payment, not the day of the import', function () {
+    $order = importOrder();
+
+    importPaid([[$order, 1230]]);
+
+    expect($order->refresh()->status)->toBe(OrderStatus::Paid)
+        ->and($order->paid_at?->toDateTimeString())->toBe('2025-03-10 12:00:00');
+});
+
+it('imports into an order that cannot receive payments: the payment already happened', function (OrderStatus $status) {
+    $order = importOrder();
+    $order->forceFill(['status' => $status])->save();
+    expect($order->canReceivePayment())->toBeFalse();
+
+    $payment = importPaid([[$order, 500]]);
+
+    expect($payment->allocations()->sole()->amount_cents)->toBe(500)
+        ->and(Commerce::dueCents($order))->toBe(730);
+})->with([OrderStatus::Expired, OrderStatus::Cancelled]);
+
 it('imports the payment of a host payable that is not an order, and never requests a document', function () {
     Event::fake([PayableSettled::class]);
     Schema::create('bookings', function (Blueprint $table) {
@@ -223,6 +243,7 @@ it('refuses an import that does not fit the payable, writing nothing', function 
     'more than the due' => [fn () => importPaid([[importOrder(), 1231]]), 'more than the 1230 it owes'],
     'part of a circuit A due' => [fn () => importPaid([[importOrder(BillingFlow::PayFirst, DocumentType::InvoiceReceipt), 500]]), 'must be paid in full'],
     'no external id' => [fn () => importPaid([[importOrder(), 500]], ' '), 'needs its external id'],
+    'an external id too long for the key' => [fn () => importPaid([[importOrder(), 500]], str_repeat('x', 249)), 'at most 248 characters'],
 ]);
 
 it('refuses a payable whose adopted invoice was reissued: the new one was issued by the package', function () {
