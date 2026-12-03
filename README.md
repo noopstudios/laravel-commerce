@@ -398,17 +398,20 @@ $payment = Commerce::importPayment(
 
 Para pagamentos anteriores ao pacote. Importa por esta ordem:
 
-1. adota a fatura ou fatura-recibo de cada encomenda: `Moloni::adopt(...)`;
-2. `Commerce::importPayment(...)`;
-3. adota o recibo com o pagamento como `invoiceable`: `Moloni::adopt(DocumentType::Receipt, $id, $payment)`.
+1. adota a fatura ou fatura-recibo de cada encomenda: `Moloni::adopt(...)`; a `Order` do pacote adota-se ainda em rascunho;
+2. confirma a encomenda (`$order->confirm()`): confirmar uma encomenda sem fatura pede uma no circuito B;
+3. `Commerce::importPayment(...)`;
+4. adota o recibo com o pagamento como `invoiceable`: `Moloni::adopt(DocumentType::Receipt, $id, $payment)`.
 
 A ordem importa: um recibo adotado antes, com outro `invoiceable`, já não se readota, e `voidPayment()` só vê os recibos do próprio pagamento.
 
-- Cada encomenda tem de ter uma FT ou FR adotada e emitida. O valor tem de caber na dívida; no circuito A, é a dívida toda de uma só encomenda. O estado da encomenda não conta.
+- Cada encomenda tem de ter uma FT ou FR adotada e emitida. O valor tem de caber na dívida; no circuito A, é a dívida toda de uma só encomenda. O estado da encomenda não conta, mas uma encomenda em rascunho é recusada.
 - **Nunca pede documentos:** `Billing::sync()` e `commerce:recover` ignoram pagamentos com `source = import`. Não dispara `PayableSettled`; o `onDueChanged()` corre como de costume.
 - **Idempotente pelo `externalId`:** repetir com as mesmas imputações devolve o pagamento já importado; com outras imputações, ou se foi anulado, lança `CommerceException` (numa repetição em lote, conta-se como ignorado).
 - Não faz chamadas externas: pode correr dentro de uma transação tua.
 - Anula-se com `voidPayment()`, como um manual.
+- Uma importação parcial numa encomenda com uma FR adotada e viva não se anula nem se volta a importar com outras imputações: anula primeiro a FR no Moloni.
+- No circuito B, se a fatura adotada de uma `Order` do pacote for anulada mais tarde, **Emitir documentos** (`Billing::sync($order, retryFailed: true)`) pede uma fatura nova: anula primeiro o pagamento importado.
 
 ### Anular um pagamento
 

@@ -26,12 +26,10 @@ use Noop\Moloni\Models\InvoiceDocument;
 beforeEach(fn () => Moloni::fake());
 
 /**
- * A confirmed order of 12.30 (10.00 + 23% VAT) of a business customer, pending payment, without
- * any document: Billing does not run while it is confirmed.
+ * A draft order of 12.30 (10.00 + 23% VAT) of a business customer.
  */
-function importOrder(BillingFlow $flow = BillingFlow::InvoiceFirst): Order
+function importDraft(BillingFlow $flow = BillingFlow::InvoiceFirst): Order
 {
-    app()->instance(Billing::class, Mockery::spy(Billing::class));
     $order = Order::factory()->create([
         'billing_flow' => $flow,
         'buyer_type' => User::class,
@@ -40,14 +38,25 @@ function importOrder(BillingFlow $flow = BillingFlow::InvoiceFirst): Order
         'is_business' => true,
     ]);
     $order->addItem(['name' => 'Consulting', 'unit_net_price' => '10', 'tax_rate' => 23]);
+
+    return $order;
+}
+
+/**
+ * Imports an order as a host does: its invoice (or invoice-receipt), issued in Moloni before the
+ * package, is adopted while it is a draft, then it is confirmed, pending payment.
+ */
+function importOrder(BillingFlow $flow = BillingFlow::InvoiceFirst, DocumentType $type = DocumentType::Invoice): Order
+{
+    $order = importDraft($flow);
+    importAdopt($order, $type);
     $order->confirm();
-    app()->forgetInstance(Billing::class);
 
     return $order->refresh();
 }
 
 /**
- * Adopts the order's invoice (or invoice-receipt) of 12.30, issued in Moloni before the package.
+ * Adopts the order's invoice (or invoice-receipt) of 12.30.
  */
 function importAdopt(Order $order, DocumentType $type = DocumentType::Invoice): InvoiceDocument
 {
@@ -84,8 +93,7 @@ function importRefused(Closure $call): CommerceException
 it('imports a payment of an adopted document and never requests one', function (BillingFlow $flow, DocumentType $type, int $cents, OrderStatus $status) {
     Event::fake([PayableSettled::class]);
     Exceptions::fake();
-    $order = importOrder($flow);
-    importAdopt($order, $type);
+    $order = importOrder($flow, $type);
 
     $payment = importPaid([[$order, $cents]]);
 
@@ -110,9 +118,8 @@ it('imports a payment of an adopted document and never requests one', function (
 
 it('requests no receipt for an imported payment once its adopted receipt is voided', function () {
     $order = importOrder();
-    $invoice = importAdopt($order);
     $payment = importPaid([[$order, 500]]);
-    importAdoptReceipt($payment, $invoice, 500)->forceFill(['status' => DocumentStatus::Voided])->save();
+    importAdoptReceipt($payment, InvoiceDocument::query()->sole(), 500)->forceFill(['status' => DocumentStatus::Voided])->save();
 
     app(Billing::class)->sync($order, retryFailed: true);
 
@@ -120,10 +127,9 @@ it('requests no receipt for an imported payment once its adopted receipt is void
 });
 
 it('requests no invoice-receipt for an imported payment once its adopted one is voided', function () {
-    $order = importOrder(BillingFlow::PayFirst);
-    $invoiceReceipt = importAdopt($order, DocumentType::InvoiceReceipt);
+    $order = importOrder(BillingFlow::PayFirst, DocumentType::InvoiceReceipt);
     importPaid([[$order, 1230]]);
-    $invoiceReceipt->forceFill(['status' => DocumentStatus::Voided])->save();
+    InvoiceDocument::query()->sole()->forceFill(['status' => DocumentStatus::Voided])->save();
 
     app(Billing::class)->sync($order, retryFailed: true);
 
@@ -133,8 +139,6 @@ it('requests no invoice-receipt for an imported payment once its adopted one is 
 it('returns the payment already imported under the same external id, whatever the order of its allocations', function () {
     $first = importOrder();
     $second = importOrder();
-    importAdopt($first);
-    importAdopt($second);
     $payment = importPaid([[$first, 1230], [$second, 500]]);
 
     // The first order owes nothing now: the external id is looked up before any check.
@@ -148,8 +152,6 @@ it('returns the payment already imported under the same external id, whatever th
 it('refuses an external id imported with other allocations, or voided since', function (Closure $again) {
     $first = importOrder();
     $second = importOrder();
-    importAdopt($first);
-    importAdopt($second);
     $payment = importPaid([[$first, 500]]);
 
     importRefused(fn () => $again($payment, $first, $second));
@@ -172,35 +174,32 @@ it('refuses an import that does not fit the payable, writing nothing', function 
         ->and(Payment::query()->count())->toBe(0)
         ->and(PaymentAllocation::query()->count())->toBe(0);
 })->with([
-    'no invoice' => [fn () => importPaid([[importOrder(), 500]]), 'has no adopted invoice'],
-    'only an invoice the package issued' => [function () {
-        $order = importOrder();
-        Moloni::invoice($order);
+    'no invoice' => [function () {
+        $order = importDraft(BillingFlow::PayFirst);
+        $order->confirm();
+
+        return importPaid([[$order, 1230]]);
+    }, 'has no adopted invoice'],
+    'only the invoice confirming requested' => [function () {
+        $order = importDraft();
+        $order->confirm();
+        expect(InvoiceDocument::query()->sole()->payload)->not->toHaveKey('adopted');
 
         return importPaid([[$order, 500]]);
     }, 'has no adopted invoice'],
-    'more than the due' => [function () {
-        $order = importOrder();
+    'a draft' => [function () {
+        $order = importDraft();
         importAdopt($order);
-
-        return importPaid([[$order, 1231]]);
-    }, 'more than the 1230 it owes'],
-    'part of a circuit A due' => [function () {
-        $order = importOrder(BillingFlow::PayFirst);
-        importAdopt($order, DocumentType::InvoiceReceipt);
 
         return importPaid([[$order, 500]]);
-    }, 'must be paid in full'],
-    'no external id' => [function () {
-        $order = importOrder();
-        importAdopt($order);
-
-        return importPaid([[$order, 500]], ' ');
-    }, 'needs its external id'],
+    }, 'is a draft and cannot be paid'],
+    'more than the due' => [fn () => importPaid([[importOrder(), 1231]]), 'more than the 1230 it owes'],
+    'part of a circuit A due' => [fn () => importPaid([[importOrder(BillingFlow::PayFirst, DocumentType::InvoiceReceipt), 500]]), 'must be paid in full'],
+    'no external id' => [fn () => importPaid([[importOrder(), 500]], ' '), 'needs its external id'],
 ]);
 
 it('refuses a payable whose adopted invoice was reissued: the new one was issued by the package', function () {
-    $order = importOrder();
+    $order = importDraft();
     $adopted = InvoiceDocument::factory()->invoice()->issued()->create([
         'invoiceable_type' => 'order',
         'invoiceable_id' => $order->id,
@@ -208,6 +207,7 @@ it('refuses a payable whose adopted invoice was reissued: the new one was issued
         'payload' => ['adopted' => ['source' => AdoptDocument::SOURCE_MOLONI, 'creditable' => true]],
     ]);
 
+    $order->confirm();
     $reissued = Moloni::reissue($adopted);
 
     expect($reissued->status)->toBe(DocumentStatus::Issued)
@@ -217,7 +217,6 @@ it('refuses a payable whose adopted invoice was reissued: the new one was issued
 
 it('voids an imported payment no live document depends on', function () {
     $order = importOrder();
-    importAdopt($order);
     $payment = importPaid([[$order, 1230]]);
 
     Commerce::voidPayment($payment, 'Imported by mistake');
@@ -229,17 +228,15 @@ it('voids an imported payment no live document depends on', function () {
 
 it('refuses to void an imported payment while its adopted receipt is live', function () {
     $order = importOrder();
-    $invoice = importAdopt($order);
     $payment = importPaid([[$order, 500]]);
-    importAdoptReceipt($payment, $invoice, 500);
+    importAdoptReceipt($payment, InvoiceDocument::query()->sole(), 500);
 
     expect(importRefused(fn () => Commerce::voidPayment($payment, 'Imported by mistake'))->getMessage())->toContain('has a live receipt')
         ->and($payment->refresh()->voided_at)->toBeNull();
 });
 
 it('refuses to void a payment of a circuit B payable with a live adopted invoice-receipt', function (Closure $pay) {
-    $order = importOrder();
-    importAdopt($order, DocumentType::InvoiceReceipt);
+    $order = importOrder(BillingFlow::InvoiceFirst, DocumentType::InvoiceReceipt);
     $payment = $pay($order);
 
     expect(importRefused(fn () => Commerce::voidPayment($payment, 'Wrong'))->getMessage())->toContain('has a live invoice-receipt')
@@ -249,3 +246,11 @@ it('refuses to void a payment of a circuit B payable with a live adopted invoice
     'imported' => [fn (Order $order) => importPaid([[$order, 1230]])],
     'recorded by hand' => [fn (Order $order) => Commerce::recordPayment([[$order, 1230]], PaymentMethod::Transfer, now())],
 ]);
+
+it('refuses an external id whose key a manual payment holds', function () {
+    $order = importOrder();
+    $manual = Commerce::recordPayment([[$order, 500]], PaymentMethod::Transfer, now(), idempotencyKey: 'import:crm-1');
+
+    expect(importRefused(fn () => importPaid([[$order, 500]]))->getMessage())->toContain('already belongs to another payment')
+        ->and(Payment::query()->sole()->id)->toBe($manual->id);
+});

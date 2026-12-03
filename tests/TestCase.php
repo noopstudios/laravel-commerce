@@ -21,6 +21,7 @@ use Noop\Commerce\Tests\Fixtures\User;
 use Noop\Eupago\EupagoServiceProvider;
 use Noop\Moloni\MoloniServiceProvider;
 use Orchestra\Testbench\TestCase as Orchestra;
+use RuntimeException;
 use RyanChandler\BladeCaptureDirective\BladeCaptureDirectiveServiceProvider;
 use Spatie\LaravelSettings\LaravelSettingsServiceProvider;
 
@@ -98,6 +99,11 @@ abstract class TestCase extends Orchestra
     protected function defineDatabaseMigrations(): void
     {
         if (self::usesPostgres()) {
+            // Without a database name libpq would connect to the user's database and drop its tables.
+            if (self::env('COMMERCE_TEST_PGSQL_DATABASE') === '') {
+                throw new RuntimeException('COMMERCE_TEST_DB=pgsql needs COMMERCE_TEST_PGSQL_DATABASE: a dedicated, empty database.');
+            }
+
             // A clean schema: the settings table below is not rolled back, and a failed test may leave tables behind.
             Schema::dropAllTables();
         }

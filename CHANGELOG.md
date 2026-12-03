@@ -16,6 +16,7 @@ Todas as alterações relevantes deste pacote ficam aqui. O formato segue o [Kee
 - `Commerce::voidPayment()` aceita também pagamentos importados e recusa sempre que uma encomenda do pagamento tem uma fatura-recibo viva (em qualquer circuito, não só no A).
 - O pacote passa a exigir `noopstudios/laravel-moloni` `^0.2` e, se usado, `noopstudios/laravel-eupago` `^0.2` (conflito com versões anteriores).
 - `allocateLocked()` ganha um parâmetro final com valor por omissão (interno, sem impacto na API pública).
+- **Ao atualizar:** a ação **Registar pagamento** do Filament passa a oferecer Cheque. Mapeia a chave `check` em `payment_methods` nas definições do Moloni; sem ela, o pedido do recibo de um pagamento em cheque falha (o pagamento fica registado na mesma).
 
 ## 0.1.3 — 2026-12-03
 

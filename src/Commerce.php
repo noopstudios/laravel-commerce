@@ -135,12 +135,15 @@ class Commerce
      * fully allocated to payables whose invoice or invoice-receipt was adopted from Moloni. Import
      * in this order: adopt each payable's invoice or invoice-receipt (Moloni::adopt()), import the
      * payment, then adopt its receipt with the payment as invoiceable
-     * (Moloni::adopt(DocumentType::Receipt, $id, $payment)).
+     * (Moloni::adopt(DocumentType::Receipt, $id, $payment)). The package's Order is adopted while
+     * still a draft and confirmed before the import: confirming one without an invoice requests one
+     * in circuit B.
      *
      * The package never requests a Moloni document for an imported payment, now or later, and
      * PayableSettled is not fired for it (as adopting never fires DocumentIssued); onDueChanged()
-     * runs as usual. The payable's state does not matter (canReceivePayment() is not asked), but its
-     * amount must fit its due and, in circuit A, be the whole due of a single payable.
+     * runs as usual. The payable's state does not matter (canReceivePayment() is not asked) unless
+     * it is a draft Order, which is refused; its amount must fit its due and, in circuit A, be the
+     * whole due of a single payable.
      *
      * The same $externalId returns the payment already imported, checked first, so a re-run finds it
      * even though the payables owe nothing now; only when it was imported with the same allocations
@@ -183,8 +186,14 @@ class Commerce
                 'notes' => $notes,
             ], function (array $locked) use ($allocations) {
                 foreach ($locked as $i => $payable) {
+                    if ($payable instanceof Order && $payable->status === OrderStatus::Draft) {
+                        throw new CommerceException("Order {$payable->number} is a draft and cannot be paid.");
+                    }
+
+                    // Payment rows before documents, as Billing and voidPayment() lock them: no deadlock.
+                    $due = $this->due($payable, true);
                     $this->assertAdopted($payable);
-                    $this->assertPayable($payable, $allocations[$i][1], $this->due($payable, true), count($locked));
+                    $this->assertPayable($payable, $allocations[$i][1], $due, count($locked));
                 }
             }, settledEvent: false);
         } catch (UniqueConstraintViolationException $e) {
