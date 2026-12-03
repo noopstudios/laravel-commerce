@@ -2,6 +2,7 @@
 
 namespace Noop\Commerce\Eupago;
 
+use Carbon\CarbonInterface;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
@@ -88,12 +89,12 @@ class EupagoBridge
         };
     }
 
-    public function multibanco(Model&Payable $payable, ?int $amountCents): PaymentAttempt
+    public function multibanco(Model&Payable $payable, ?int $amountCents, ?CarbonInterface $expiresOn): PaymentAttempt
     {
         // Computed first: the static call resolves Eupago before its arguments, skipping the install check.
         $amount = $this->amount($payable, $amountCents);
 
-        return Eupago::multibanco($payable, $amount);
+        return Eupago::multibanco($payable, $amount, $expiresOn);
     }
 
     public function mbway(Model&Payable $payable, #[SensitiveParameter] string $phone, ?int $amountCents): PaymentAttempt

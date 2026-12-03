@@ -10,16 +10,19 @@
         "illuminate/contracts": "^13.0",
         "illuminate/database": "^13.0",
         "illuminate/support": "^13.0",
-        "noopstudios/laravel-moloni": "^0.1.2 || ^0.2"
+        "noopstudios/laravel-moloni": "^0.2"
     },
     "require-dev": {
         "filament/filament": "^5.0",
         "larastan/larastan": "^3.0",
         "laravel/pint": "^1.0",
-        "noopstudios/laravel-eupago": "^0.1 || ^0.2",
+        "noopstudios/laravel-eupago": "^0.2",
         "orchestra/testbench": "^11.0",
         "pestphp/pest": "^4.0 || ^5.0",
         "pestphp/pest-plugin-laravel": "^4.0 || ^5.0"
+    },
+    "conflict": {
+        "noopstudios/laravel-eupago": "<0.2"
     },
     "suggest": {
         "noopstudios/laravel-eupago": "Required for Multibanco and MB WAY payments.",

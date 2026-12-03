@@ -153,13 +153,16 @@ class Commerce
 
     /**
      * Requests a Multibanco reference for the due (or part of it in circuit B). Call it outside any
-     * database transaction; EuPago's exception passes through.
+     * database transaction; EuPago's exception passes through. $expiresOn is a date (time and timezone
+     * ignored): the reference is valid until the end of that day in Lisbon; null uses EuPago's default
+     * validity, a past day is refused. A valid pending reference of the same amount comes back
+     * unchanged, with its own validity: read its expires_at.
      *
      * @return Model The pending EuPago payment attempt.
      */
-    public function multibanco(Model&Payable $payable, ?int $amountCents = null): Model
+    public function multibanco(Model&Payable $payable, ?int $amountCents = null, ?CarbonInterface $expiresOn = null): Model
     {
-        return app(EupagoBridge::class)->multibanco($payable, $amountCents);
+        return app(EupagoBridge::class)->multibanco($payable, $amountCents, $expiresOn);
     }
 
     /**
