@@ -2,7 +2,7 @@
 
 Encomendas, pagamentos e imputações para projetos Laravel 13 novos. Liga o [`noopstudios/laravel-eupago`](https://github.com/noopstudios/laravel-eupago) (opcional: Multibanco e MB WAY) ao [`noopstudios/laravel-moloni`](https://github.com/noopstudios/laravel-moloni) (obrigatório: documentos fiscais): uma encomenda paga ou faturada acaba com os documentos certos no Moloni, sem que o pagamento dependa deles.
 
-Requisitos: PHP `^8.3`, Laravel 13, `noopstudios/laravel-moloni` `^0.2` (instala-se com o pacote). Filament v5 é opcional (só para o painel). Licença: MIT.
+Requisitos: PHP `^8.3`, Laravel 13, MySQL/MariaDB (InnoDB) ou PostgreSQL, `noopstudios/laravel-moloni` `^0.2` (instala-se com o pacote). Filament v5 é opcional (só para o painel). Licença: MIT.
 
 ## O que faz
 

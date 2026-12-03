@@ -2,7 +2,7 @@
 
 Todas as alterações relevantes deste pacote ficam aqui. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/).
 
-## 0.2.0 — por publicar
+## 0.2.0 — 2026-12-03
 
 ### Adicionado
 
