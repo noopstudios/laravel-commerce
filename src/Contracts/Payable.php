@@ -18,7 +18,7 @@ interface Payable
     /**
      * Whether the payable accepts a payment now: required by recordPayment(), multibanco(),
      * mbway() and for an automatic allocation of an EuPago payment. Only allocate() (the
-     * administrator's decision) bypasses it.
+     * administrator's decision) and importPayment() (a historical payment) bypass it.
      */
     public function canReceivePayment(): bool;
 

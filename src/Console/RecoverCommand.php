@@ -9,6 +9,7 @@ use Noop\Commerce\Billing;
 use Noop\Commerce\Commerce;
 use Noop\Commerce\Contracts\Payable;
 use Noop\Commerce\Enums\OrderStatus;
+use Noop\Commerce\Enums\PaymentSource;
 use Noop\Commerce\Models\PaymentAllocation;
 use Throwable;
 
@@ -63,10 +64,11 @@ class RecoverCommand extends Command
                 ->each(fn (Model $order) => $sync($order->getMorphClass(), $order->getKey(), fn () => $order));
         }
 
-        // A payment under review allocated now touches neither the payment nor the payable.
+        // A payment under review allocated now touches neither the payment nor the payable. An
+        // imported payment never gets a document requested.
         PaymentAllocation::query()
             ->where('created_at', '>=', $since)
-            ->whereHas('payment', fn ($payment) => $payment->whereNull('voided_at'))
+            ->whereHas('payment', fn ($payment) => $payment->whereNull('voided_at')->where('source', '!=', PaymentSource::Import))
             ->lazyById()
             ->each(fn (PaymentAllocation $allocation) => $sync($allocation->payable_type, $allocation->payable_id, fn () => $allocation->payable));
 

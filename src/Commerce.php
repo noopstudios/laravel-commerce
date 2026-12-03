@@ -3,6 +3,7 @@
 namespace Noop\Commerce;
 
 use Carbon\CarbonInterface;
+use Closure;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -94,28 +95,15 @@ class Commerce
             return $this->replayed($existing, $requestedCents, $payables);
         }
 
-        $connection = $payables[0]->getConnection();
-
         try {
-            $payment = $connection->transaction(function () use ($allocations, $payables, $requestedCents, $method, $paidAt, $recordedBy, $notes, $idempotencyKey) {
-                $locked = $this->lockPayables($payables);
-
-                // Inserted before the checks, as Moloni does: a call with the same key that committed
-                // while this one waited for the locks fails here on the unique key, and a locking
-                // read of a missing key (a gap lock) is never taken.
-                $payment = new Payment([
-                    'source' => PaymentSource::Manual,
-                    'method' => $method,
-                    'idempotency_key' => $idempotencyKey,
-                    'currency' => $locked[0]->currency(),
-                    'amount_cents' => $requestedCents,
-                    'paid_at' => $paidAt,
-                    'recorded_by_id' => $recordedBy?->getKey(),
-                    'notes' => $notes,
-                ]);
-                $payment->payable()->associate($locked[0]);
-                $payment->save();
-
+            $payment = $this->insertPayment($allocations, [
+                'source' => PaymentSource::Manual,
+                'method' => $method,
+                'idempotency_key' => $idempotencyKey,
+                'paid_at' => $paidAt,
+                'recorded_by_id' => $recordedBy?->getKey(),
+                'notes' => $notes,
+            ], function (array $locked) use ($allocations) {
                 foreach ($locked as $i => $payable) {
                     if (! $payable->canReceivePayment()) {
                         throw new CommerceException("{$payable->paymentLabel()} cannot receive a payment now.");
@@ -127,18 +115,9 @@ class Commerce
                 if (count($locked) > 1) {
                     $this->assertJointReceipt($locked);
                 }
-
-                foreach ($locked as $i => $payable) {
-                    $this->allocateLocked($payment, $payable, $allocations[$i][1]);
-                }
-
-                return $payment;
-            }, self::attempts($connection));
+            });
         } catch (UniqueConstraintViolationException $e) {
-            // A call with the same key committed first; a locking read sees it under any snapshot.
-            $existing = Payment::query()->where('idempotency_key', $idempotencyKey)->lockForUpdate()->first() ?? throw $e;
-
-            return $this->replayed($existing, $requestedCents, $payables);
+            return $this->replayed($this->committedFirst($idempotencyKey, $e), $requestedCents, $payables);
         }
 
         $this->refresh($payables);
@@ -147,6 +126,72 @@ class Commerce
         foreach ($payables as $payable) {
             Billing::syncAfterCommit($payable);
         }
+
+        return $payment;
+    }
+
+    /**
+     * Records a payment made before the package (a historical one, imported from another system),
+     * fully allocated to payables whose invoice or invoice-receipt was adopted from Moloni. Import
+     * in this order: adopt each payable's invoice or invoice-receipt (Moloni::adopt()), import the
+     * payment, then adopt its receipt with the payment as invoiceable
+     * (Moloni::adopt(DocumentType::Receipt, $id, $payment)).
+     *
+     * The package never requests a Moloni document for an imported payment, now or later, and
+     * PayableSettled is not fired for it (as adopting never fires DocumentIssued); onDueChanged()
+     * runs as usual. The payable's state does not matter (canReceivePayment() is not asked), but its
+     * amount must fit its due and, in circuit A, be the whole due of a single payable.
+     *
+     * The same $externalId returns the payment already imported, checked first, so a re-run finds it
+     * even though the payables owe nothing now; only when it was imported with the same allocations
+     * (in any order) and is not voided: a voided import is refused, never brought back. Makes no
+     * external call, so it may run inside a host transaction.
+     *
+     * @param  array<array{0: Model&Payable, 1: int}>  $allocations  Payable, cents.
+     */
+    public function importPayment(array $allocations, PaymentMethod $method, CarbonInterface $paidAt, string $externalId, ?string $notes = null): Payment
+    {
+        $allocations = array_values($allocations);
+
+        if (trim($externalId) === '') {
+            throw new CommerceException('An imported payment needs its external id.');
+        }
+
+        if ($allocations === []) {
+            throw new CommerceException('A payment needs at least one payable.');
+        }
+
+        foreach ($allocations as [$payable, $cents]) {
+            if ($cents <= 0) {
+                throw new CommerceException("The amount for {$payable->paymentLabel()} must be greater than zero.");
+            }
+        }
+
+        $idempotencyKey = "import:{$externalId}";
+
+        if (($existing = Payment::query()->where('idempotency_key', $idempotencyKey)->first()) !== null) {
+            return $this->replayedImport($existing, $externalId, $allocations);
+        }
+
+        try {
+            $payment = $this->insertPayment($allocations, [
+                'source' => PaymentSource::Import,
+                'method' => $method,
+                'external_id' => $externalId,
+                'idempotency_key' => $idempotencyKey,
+                'paid_at' => $paidAt,
+                'notes' => $notes,
+            ], function (array $locked) use ($allocations) {
+                foreach ($locked as $i => $payable) {
+                    $this->assertAdopted($payable);
+                    $this->assertPayable($payable, $allocations[$i][1], $this->due($payable, true), count($locked));
+                }
+            }, settledEvent: false);
+        } catch (UniqueConstraintViolationException $e) {
+            return $this->replayedImport($this->committedFirst($idempotencyKey, $e), $externalId, $allocations);
+        }
+
+        $this->refresh(array_column($allocations, 0));
 
         return $payment;
     }
@@ -249,11 +294,12 @@ class Commerce
     }
 
     /**
-     * Voids a manual payment no live document depends on; the payables it paid owe it again.
+     * Voids a payment recorded by hand or imported that no live document depends on; the payables
+     * it paid owe it again.
      */
     public function voidPayment(Payment $payment, string $reason, ?Model $by = null): void
     {
-        // Safe to read before the locks: only allocate() adds allocations, and never to a manual payment.
+        // Safe to read before the locks: only allocate() adds allocations, and never to a manual or imported payment.
         /** @var list<Model&Payable> $payables */
         $payables = $payment->allocations()->with('payable')->get()
             ->map(fn (PaymentAllocation $allocation) => $allocation->payable)
@@ -265,8 +311,8 @@ class Commerce
             $locked = $this->lockPayables($payables);
             $current = Payment::query()->whereKey($payment->getKey())->lockForUpdate()->firstOrFail();
 
-            if ($current->source !== PaymentSource::Manual) {
-                throw new CommerceException("Payment {$current->id} was not recorded by hand and cannot be voided.");
+            if (! in_array($current->source, [PaymentSource::Manual, PaymentSource::Import], true)) {
+                throw new CommerceException("Payment {$current->id} was neither recorded by hand nor imported and cannot be voided.");
             }
 
             if ($current->voided_at !== null) {
@@ -322,11 +368,12 @@ class Commerce
 
     /**
      * Allocates part of a payment to a locked payable whose due was checked under the lock, then
-     * tells the payable its new due. Call inside the transaction that locked it.
+     * tells the payable its new due. Call inside the transaction that locked it. Without
+     * $settledEvent (an imported payment), PayableSettled is not fired.
      *
      * @internal
      */
-    public function allocateLocked(Payment $payment, Model&Payable $payable, int $amountCents): PaymentAllocation
+    public function allocateLocked(Payment $payment, Model&Payable $payable, int $amountCents, bool $settledEvent = true): PaymentAllocation
     {
         $allocation = new PaymentAllocation(['amount_cents' => $amountCents]);
         $allocation->payment()->associate($payment);
@@ -336,7 +383,7 @@ class Commerce
         $due = $this->due($payable, true);
         $payable->onDueChanged($due);
 
-        if ($due === 0) {
+        if ($due === 0 && $settledEvent) {
             event(new PayableSettled($payable));
         }
 
@@ -373,6 +420,104 @@ class Commerce
             ->pluck('l.amount_cents');
 
         return max(0, $payable->totalCents() - (int) $allocated->sum() - (int) $credited->sum());
+    }
+
+    /**
+     * Inserts the payment and allocates it under the payables' locks. The row is inserted before
+     * $check runs, as Moloni does: a call with the same key that committed while this one waited for
+     * the locks fails here on the unique key, and a locking read of a missing key (a gap lock) is
+     * never taken.
+     *
+     * @param  list<array{0: Model&Payable, 1: int}>  $allocations
+     * @param  array<string, mixed>  $attributes
+     * @param  Closure(list<Model&Payable>): void  $check  Gets the locked payables, in the order given.
+     *
+     * @throws UniqueConstraintViolationException When a payment with the same key committed first.
+     */
+    private function insertPayment(array $allocations, array $attributes, Closure $check, bool $settledEvent = true): Payment
+    {
+        $payables = array_column($allocations, 0);
+        $connection = $payables[0]->getConnection();
+
+        return $connection->transaction(function () use ($allocations, $payables, $attributes, $check, $settledEvent) {
+            $locked = $this->lockPayables($payables);
+
+            $payment = new Payment([
+                ...$attributes,
+                'currency' => $locked[0]->currency(),
+                'amount_cents' => array_sum(array_column($allocations, 1)),
+            ]);
+            $payment->payable()->associate($locked[0]);
+            $payment->save();
+
+            $check($locked);
+
+            foreach ($locked as $i => $payable) {
+                $this->allocateLocked($payment, $payable, $allocations[$i][1], $settledEvent);
+            }
+
+            return $payment;
+        }, self::attempts($connection));
+    }
+
+    /**
+     * The payment a call with the same key committed first; a locking read sees it under any snapshot.
+     */
+    private function committedFirst(string $idempotencyKey, UniqueConstraintViolationException $e): Payment
+    {
+        return Payment::query()->where('idempotency_key', $idempotencyKey)->lockForUpdate()->first() ?? throw $e;
+    }
+
+    /**
+     * A repeated external id stands for the same import only: an imported payment, not voided, with
+     * the same allocations (payable and cents), in any order.
+     *
+     * @param  list<array{0: Model&Payable, 1: int}>  $allocations  The caller's.
+     */
+    private function replayedImport(Payment $existing, string $externalId, array $allocations): Payment
+    {
+        if ($existing->source !== PaymentSource::Import) {
+            throw new CommerceException("The payment key {$existing->idempotency_key} already belongs to another payment.");
+        }
+
+        if ($existing->voided_at !== null) {
+            throw new CommerceException("The payment imported as {$externalId} was voided and cannot be imported again.");
+        }
+
+        $requested = array_map(fn (array $allocation) => [$allocation[0]->getMorphClass(), (string) $allocation[0]->getKey(), $allocation[1]], $allocations);
+        // A locking read: under a host transaction's older snapshot (REPEATABLE READ) a plain read
+        // would miss the allocations of a payment committed while this call waited.
+        $recorded = $existing->allocations()->lockForUpdate()->get()
+            ->map(fn (PaymentAllocation $allocation) => [$allocation->payable_type, (string) $allocation->payable_id, $allocation->amount_cents])
+            ->all();
+        sort($requested);
+        sort($recorded);
+
+        if ($requested !== $recorded) {
+            throw new CommerceException("The payment imported as {$externalId} has other allocations.");
+        }
+
+        $this->refresh(array_column($allocations, 0));
+
+        return $existing;
+    }
+
+    /**
+     * The payable's live document is an invoice or invoice-receipt adopted from Moloni: an imported
+     * payment pays a document issued before the package. Call under the payable's lock.
+     */
+    private function assertAdopted(Model&Payable $payable): void
+    {
+        $document = InvoiceDocument::query()->where('active_key', InvoiceDocument::activeKeyFor($payable))->lockForUpdate()->first();
+
+        $adopted = $document !== null
+            && in_array($document->type, [DocumentType::Invoice, DocumentType::InvoiceReceipt], true)
+            && $document->status === DocumentStatus::Issued
+            && isset($document->payload['adopted']);
+
+        if (! $adopted) {
+            throw new CommerceException("{$payable->paymentLabel()} has no adopted invoice: adopt it first.");
+        }
     }
 
     /**
@@ -446,8 +591,9 @@ class Commerce
     }
 
     /**
-     * Refuses a void while a live receipt of the payment, or a live invoice-receipt of a paid
-     * circuit A payable, exists or may come to exist in Moloni.
+     * Refuses a void while a live receipt of the payment, or a live invoice-receipt of a payable it
+     * paid (in either circuit: an adopted one may settle a circuit B payable), exists or may come
+     * to exist in Moloni.
      *
      * @param  list<Model&Payable>  $payables  Locked.
      */
@@ -468,7 +614,7 @@ class Commerce
         }
 
         foreach ($payables as $payable) {
-            if ($payable->billingFlow() === BillingFlow::PayFirst && $live(DocumentType::InvoiceReceipt, $payable)) {
+            if ($live(DocumentType::InvoiceReceipt, $payable)) {
                 throw new CommerceException("{$payable->paymentLabel()} has a live invoice-receipt.");
             }
         }

@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 use Noop\Commerce\Contracts\Payable;
 use Noop\Commerce\Enums\BillingFlow;
 use Noop\Commerce\Enums\OrderStatus;
+use Noop\Commerce\Enums\PaymentSource;
 use Noop\Commerce\Models\Order;
 use Noop\Commerce\Models\Payment;
 use Noop\Commerce\Models\PaymentAllocation;
@@ -107,6 +108,11 @@ class Billing
             ->whereHas('payment', fn ($payment) => $payment->whereNull('voided_at'))
             ->sole();
 
+        // An imported payment settled an adopted document; none is ever requested for it.
+        if ($allocation->payment?->source === PaymentSource::Import) {
+            return;
+        }
+
         if ($this->hasInvoiceReceipt($payable, $allocation, $retryFailed)) {
             return;
         }
@@ -143,6 +149,8 @@ class Billing
     {
         $payments = Payment::query()
             ->whereNull('voided_at')
+            // An imported payment's receipt is adopted, never requested.
+            ->where('source', '!=', PaymentSource::Import)
             ->whereHas('allocations', fn ($allocation) => $allocation
                 ->where('payable_type', $payable->getMorphClass())
                 ->where('payable_id', $payable->getKey()))
