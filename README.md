@@ -2,7 +2,7 @@
 
 Encomendas, pagamentos e imputações para projetos Laravel 13 novos. Liga o [`noopstudios/laravel-eupago`](https://github.com/noopstudios/laravel-eupago) (opcional: Multibanco e MB WAY) ao [`noopstudios/laravel-moloni`](https://github.com/noopstudios/laravel-moloni) (obrigatório: documentos fiscais): uma encomenda paga ou faturada acaba com os documentos certos no Moloni, sem que o pagamento dependa deles.
 
-Requisitos: PHP `^8.3`, Laravel 13. Filament v5 é opcional (só para o painel). Licença: MIT.
+Requisitos: PHP `^8.3`, Laravel 13, `noopstudios/laravel-moloni` `^0.2` (instala-se com o pacote). Filament v5 é opcional (só para o painel). Licença: MIT.
 
 ## O que faz
 
@@ -22,7 +22,7 @@ php artisan migrate   # as migrações são carregadas pelo pacote
 php artisan vendor:publish --tag=commerce-config   # opcional
 ```
 
-O `laravel-eupago` só é preciso para Multibanco e MB WAY (`composer require noopstudios/laravel-eupago`); o Filament, só para o painel.
+O `laravel-eupago` só é preciso para Multibanco e MB WAY (`composer require noopstudios/laravel-eupago`, versão `^0.2`; o pacote recusa versões anteriores); o Filament, só para o painel.
 
 ```dotenv
 COMMERCE_ORDER_PREFIX=ORD   # prefixo do número da encomenda: ORD-<id>
@@ -34,7 +34,7 @@ Opções só em `config/commerce.php`: `models.order` (ver [Estender](#2-estende
 
 O que vem dos pacotes irmãos não se repete aqui; ver os respetivos README.
 
-- **laravel-moloni:** as credenciais e as definições gravadas e validadas (`php artisan moloni:check`), uma fila `database` com worker, e cache com locks partilhada. Nas definições do Moloni, em **métodos de pagamento**, mapeia as quatro chaves que este pacote usa: `multibanco`, `mbway`, `transfer` e `cash`. Para o circuito B é preciso uma **data de vencimento** configurada para cada `payment_terms_days` que usares (o prazo `0` incluído).
+- **laravel-moloni:** as credenciais e as definições gravadas e validadas (`php artisan moloni:check`), uma fila `database` com worker, e cache com locks partilhada. Nas definições do Moloni, em **métodos de pagamento**, mapeia as chaves que este pacote usa, os valores de `PaymentMethod`: `multibanco`, `mbway`, `transfer`, `cash` e `check`. Para o circuito B é preciso uma **data de vencimento** configurada para cada `payment_terms_days` que usares (o prazo `0` incluído).
 - **laravel-eupago** (se o instalares): a chave da API, o webhook configurado no EuPago e o scheduler a correr. O pacote liga-se sozinho: regista o seu `HandlesEupagoPayments` (ver [Limites](#limites-e-notas-de-operação) se tiveres o teu).
 - **Scheduler, fila e cache:** o pacote agenda `commerce:recover` de cinco em cinco minutos, por isso o `schedule:run` tem de estar ativo e o worker da fila do Moloni a correr. Uma cache `array` ou `file` não serve com mais de um processo.
 
@@ -293,6 +293,7 @@ use Noop\Commerce\Facades\Commerce;
 
 $attempt = Commerce::multibanco($order);                  // a dívida toda
 $attempt = Commerce::multibanco($order, 50000);           // circuito B: uma parte
+$attempt = Commerce::multibanco($order, null, now()->addDays(3)); // válida até ao fim desse dia
 $attempt = Commerce::mbway($order, '912345678');
 ```
 
@@ -300,6 +301,7 @@ Devolvem a tentativa do `laravel-eupago` (`PaymentAttempt`, com `entity`, `refer
 
 - Exigem o `laravel-eupago` instalado, a encomenda em `EUR` e a aceitar pagamentos (`pending_payment` ou `partially_paid`).
 - Sem valor, pede-se a dívida. No circuito A só se aceita a dívida exata; no B, mais de zero e até à dívida.
+- O `$expiresOn` (opcional) é uma data: a referência vale até ao fim desse dia em Lisboa (hora e fuso ignorados; um dia passado é recusado). Com `null` vale o `multibanco_days` do EuPago. Uma referência pendente ainda válida e do mesmo valor volta sem mudar: lê o `expires_at` da tentativa devolvida.
 - **Nunca dentro de uma transação de base de dados** (o `laravel-eupago` recusa).
 - Os erros são `Noop\Eupago\Exceptions\EupagoException` com `->type`: `Rejected` (podes tentar outra vez), `Unknown` (resultado incerto: não repitas, a encomenda fica bloqueada até o webhook, a expiração ou um operador a resolverem) e `Blocked` (pedido em curso, tentativa por resolver ou limite atingido). O detalhe está no README do `laravel-eupago`.
 - Quando o EuPago confirma, o pacote regista o pagamento e imputa-o (ver [Fila de revisão](#fila-de-revisão) para o que não se pode imputar).
@@ -312,7 +314,7 @@ use Noop\Commerce\Facades\Commerce;
 
 $payment = Commerce::recordPayment(
     allocations: [[$order, 73000]],            // [payable, cêntimos]
-    method: PaymentMethod::Transfer,           // Multibanco, Mbway, Transfer ou Cash
+    method: PaymentMethod::Transfer,           // Multibanco, Mbway, Transfer, Cash ou Check (cheque)
     paidAt: now(),
     recordedBy: $user,                         // opcional; só se guarda o id
     notes: 'Transferência de 12/11',
@@ -382,13 +384,39 @@ Commerce::resolveReview($payment, 'Reembolsado por transferência a 14/11');
 - `allocate()` aplica o pagamento a **uma** encomenda, **uma só vez**: recusa se o pagamento já não está em revisão, está anulado, já foi imputado, ou a encomenda é `draft`; no circuito A tem de ser pela dívida toda. Se o valor imputado for menos que o pagamento, o resto continua em revisão até `resolveReview()`.
 - `resolveReview()` acrescenta a nota ao pagamento e tira-o da fila.
 
+### Importar pagamentos antigos
+
+```php
+$payment = Commerce::importPayment(
+    allocations: [[$order, 73000]],            // [payable, cêntimos]
+    method: PaymentMethod::Transfer,
+    paidAt: Carbon::parse('2025-03-14'),
+    externalId: 'legacy-payment-1042',         // obrigatório; identifica o pagamento no sistema antigo
+    notes: 'Importado do sistema anterior',    // opcional
+);
+```
+
+Para pagamentos anteriores ao pacote. Importa por esta ordem:
+
+1. adota a fatura ou fatura-recibo de cada encomenda: `Moloni::adopt(...)`;
+2. `Commerce::importPayment(...)`;
+3. adota o recibo com o pagamento como `invoiceable`: `Moloni::adopt(DocumentType::Receipt, $id, $payment)`.
+
+A ordem importa: um recibo adotado antes, com outro `invoiceable`, já não se readota, e `voidPayment()` só vê os recibos do próprio pagamento.
+
+- Cada encomenda tem de ter uma FT ou FR adotada e emitida. O valor tem de caber na dívida; no circuito A, é a dívida toda de uma só encomenda. O estado da encomenda não conta.
+- **Nunca pede documentos:** `Billing::sync()` e `commerce:recover` ignoram pagamentos com `source = import`. Não dispara `PayableSettled`; o `onDueChanged()` corre como de costume.
+- **Idempotente pelo `externalId`:** repetir com as mesmas imputações devolve o pagamento já importado; com outras imputações, ou se foi anulado, lança `CommerceException` (numa repetição em lote, conta-se como ignorado).
+- Não faz chamadas externas: pode correr dentro de uma transação tua.
+- Anula-se com `voidPayment()`, como um manual.
+
 ### Anular um pagamento
 
 ```php
 Commerce::voidPayment($payment, 'Enganei-me no valor', $user);
 ```
 
-Só pagamentos **manuais**. As encomendas que ele pagou voltam a dever esse valor (e o estado atualiza-se: `pending_payment` ou `partially_paid`). É recusado enquanto existir um recibo vivo desse pagamento ou, no circuito A, uma fatura-recibo viva da encomenda: cancela primeiro o documento no Moloni. Os documentos nunca se tocam por ele. O pagamento seguinte recebe o seu documento automaticamente: no circuito A, a fatura-recibo cancelada ou falhada do pagamento anulado já não impede que o pacote peça uma nova, com o método e a data do novo pagamento; no circuito B cada pagamento tem o seu recibo.
+Só pagamentos **manuais** ou **importados**. As encomendas que ele pagou voltam a dever esse valor (e o estado atualiza-se: `pending_payment` ou `partially_paid`). É recusado enquanto existir um recibo vivo desse pagamento ou uma fatura-recibo viva de alguma das encomendas (em qualquer circuito): cancela primeiro o documento no Moloni. Os documentos nunca se tocam por ele. O pagamento seguinte recebe o seu documento automaticamente: no circuito A, a fatura-recibo cancelada ou falhada do pagamento anulado já não impede que o pacote peça uma nova, com o método e a data do novo pagamento; no circuito B cada pagamento tem o seu recibo.
 
 ### Validade das referências
 
@@ -525,7 +553,7 @@ class HostPayments implements HandlesEupagoPayments
 - **Uma nota de crédito emitida entre um pagamento e o seu recibo** pode fazer o Moloni recusar o recibo.
 - **Ids.** `recorded_by_id`, `voided_by_id` e os ids dos morphs (`payable_*`, `buyer_*`, `purchasable_*`) são colunas inteiras: o utilizador e os modelos têm de ter chave primária inteira.
 - **Só `EUR`.** O Moloni e o EuPago só trabalham com euros.
-- **MySQL/MariaDB (InnoDB).** Os bloqueios de linha (`SELECT … FOR UPDATE`) dependem dele, como no `laravel-moloni`; PostgreSQL não é suportado. Dentro de uma transação tua, um deadlock chega-te já com a transação anulada: repete a unidade de trabalho.
+- **MySQL/MariaDB (InnoDB) e PostgreSQL.** Os bloqueios de linha (`SELECT … FOR UPDATE`) dependem deles, como no `laravel-moloni`. No PostgreSQL só em `READ COMMITTED` (o nível por omissão): não uses transações tuas em `REPEATABLE READ` ou `SERIALIZABLE`. Dentro de uma transação tua, um deadlock chega-te já com a transação anulada: repete a unidade de trabalho.
 - **Sem integração com pacotes de auditoria.** Quem registou ou anulou um pagamento fica só no id do utilizador.
 
 ## Testes do pacote
@@ -534,13 +562,20 @@ class HostPayments implements HandlesEupagoPayments
 vendor/bin/pest
 ```
 
-Usam SQLite em memória. O teste dos bloqueios de linha só corre com MySQL, numa base **dedicada e vazia** (apaga e recria todas as tabelas):
+Usam SQLite em memória por omissão. A suite toda também corre em PostgreSQL:
 
 ```bash
-COMMERCE_TEST_MYSQL_DATABASE=laravel_commerce_test COMMERCE_TEST_MYSQL_HOST=127.0.0.1 \
-COMMERCE_TEST_MYSQL_PORT=3306 COMMERCE_TEST_MYSQL_USERNAME=root COMMERCE_TEST_MYSQL_PASSWORD= \
-vendor/bin/pest tests/Feature/LedgerMysqlTest.php
+COMMERCE_TEST_DB=pgsql COMMERCE_TEST_PGSQL_DATABASE=laravel_commerce_test vendor/bin/pest
 ```
+
+Os testes dos bloqueios de linha correm em cada servidor com base configurada (MySQL, PostgreSQL ou os dois); sem nenhuma, ficam saltados:
+
+```bash
+COMMERCE_TEST_MYSQL_DATABASE=laravel_commerce_test COMMERCE_TEST_PGSQL_DATABASE=laravel_commerce_test \
+vendor/bin/pest tests/Feature/LedgerLockingTest.php
+```
+
+As outras variáveis são `COMMERCE_TEST_{MYSQL,PGSQL}_{HOST,PORT,USERNAME,PASSWORD}` (ver `tests/Concurrency.php`). As bases têm de ser **dedicadas** (apaga todas as tabelas). O segundo cliente é um processo bifurcado: precisa das extensões `pcntl` e `posix`.
 
 ## Desenvolvimento
 
