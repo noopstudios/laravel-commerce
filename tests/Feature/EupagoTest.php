@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
@@ -255,6 +256,15 @@ it('requests the current due by default', function () {
 
     expect($attempt->amount_cents)->toBe(730)
         ->and($attempt->status)->toBe(AttemptStatus::Pending);
+});
+
+it('requests a Multibanco reference valid until the end of the given day in Lisbon', function () {
+    Eupago::fake();
+
+    // A summer day, when Lisbon is an hour ahead of UTC.
+    $attempt = eupagoAttempt(Commerce::multibanco(eupagoOrder(), expiresOn: Date::parse('2099-07-15')));
+
+    expect($attempt->expires_at->timezone('Europe/Lisbon')->toDateTimeString())->toBe('2099-07-15 23:59:59');
 });
 
 it('lets the EuPago exception through', function () {

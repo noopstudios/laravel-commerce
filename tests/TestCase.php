@@ -13,6 +13,7 @@ use Filament\Schemas\SchemasServiceProvider;
 use Filament\Support\SupportServiceProvider;
 use Filament\Tables\TablesServiceProvider;
 use Filament\Widgets\WidgetsServiceProvider;
+use Illuminate\Support\Facades\Schema;
 use Livewire\LivewireServiceProvider;
 use Noop\Commerce\CommerceServiceProvider;
 use Noop\Commerce\Tests\Fixtures\TestPanelProvider;
@@ -55,7 +56,18 @@ abstract class TestCase extends Orchestra
         $app['config']->set('app.key', 'base64:'.base64_encode(str_repeat('k', 32)));
         $app['config']->set('auth.providers.users.model', User::class);
         $app['config']->set('database.default', 'testing');
-        $app['config']->set('database.connections.testing', [
+        $app['config']->set('database.connections.testing', self::usesPostgres() ? [
+            'driver' => 'pgsql',
+            'host' => self::env('COMMERCE_TEST_PGSQL_HOST', '127.0.0.1'),
+            'port' => self::env('COMMERCE_TEST_PGSQL_PORT', '5432'),
+            'database' => self::env('COMMERCE_TEST_PGSQL_DATABASE'),
+            'username' => self::env('COMMERCE_TEST_PGSQL_USERNAME', 'postgres'),
+            'password' => self::env('COMMERCE_TEST_PGSQL_PASSWORD'),
+            'charset' => 'utf8',
+            'prefix' => '',
+            'search_path' => 'public',
+            'sslmode' => 'prefer',
+        ] : [
             'driver' => 'sqlite',
             'database' => ':memory:',
             'prefix' => '',
@@ -63,8 +75,33 @@ abstract class TestCase extends Orchestra
         ]);
     }
 
+    /**
+     * Whether the whole suite runs on PostgreSQL (COMMERCE_TEST_DB=pgsql) instead of in-memory SQLite.
+     * Every table of COMMERCE_TEST_PGSQL_DATABASE is dropped before each test: point it at a
+     * dedicated, empty database.
+     */
+    protected static function usesPostgres(): bool
+    {
+        return self::env('COMMERCE_TEST_DB') === 'pgsql';
+    }
+
+    /**
+     * A variable of the test setup, read with getenv: the package has no .env.
+     */
+    private static function env(string $name, string $default = ''): string
+    {
+        $value = getenv($name);
+
+        return is_string($value) && $value !== '' ? $value : $default;
+    }
+
     protected function defineDatabaseMigrations(): void
     {
+        if (self::usesPostgres()) {
+            // A clean schema: the settings table below is not rolled back, and a failed test may leave tables behind.
+            Schema::dropAllTables();
+        }
+
         // spatie/laravel-settings ships its migration as a stub, which loadMigrationsFrom() does not pick up.
         /** @var callable(): void $createSettingsTable */
         $createSettingsTable = [
@@ -73,10 +110,19 @@ abstract class TestCase extends Orchestra
         ];
         $createSettingsTable();
 
-        // Every migration path the providers registered (this package, Moloni, EuPago), plus the test users table.
+        $this->loadMigrationsFrom(['--path' => $this->migrationPaths(), '--realpath' => true]);
+    }
+
+    /**
+     * Every migration path the providers registered (this package, Moloni, EuPago), plus the test users table.
+     *
+     * @return list<string>
+     */
+    protected function migrationPaths(): array
+    {
         /** @var list<string> $paths */
         $paths = app('migrator')->paths();
 
-        $this->loadMigrationsFrom(['--path' => [...$paths, __DIR__.'/database/migrations'], '--realpath' => true]);
+        return [...$paths, __DIR__.'/database/migrations'];
     }
 }

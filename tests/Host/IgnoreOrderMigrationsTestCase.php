@@ -24,18 +24,11 @@ abstract class IgnoreOrderMigrationsTestCase extends TestCase
         Commerce::$ignoreOrderMigrations = false;
     }
 
-    protected function defineDatabaseMigrations(): void
+    protected function migrationPaths(): array
     {
-        /** @var callable(): void $createSettingsTable */
-        $createSettingsTable = [
-            require __DIR__.'/../../vendor/spatie/laravel-settings/database/migrations/create_settings_table.php.stub',
-            'up',
-        ];
-        $createSettingsTable();
-
         /** @var list<string> $paths */
         $paths = app('migrator')->paths();
 
-        $this->loadMigrationsFrom(['--path' => $paths, '--realpath' => true]);
+        return $paths;
     }
 }
