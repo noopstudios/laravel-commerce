@@ -2,14 +2,14 @@
 
 Todas as alterações relevantes deste pacote ficam aqui. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/).
 
-## Por publicar
+## 0.3.0 — 2026-12-31
 
-Acrescenta o suporte ao Moloni ON e passa a exigir o `laravel-moloni` `^0.3`, também na plataforma clássica. Não foi retirado nem mudou de nome nenhum método público, evento, configuração ou estado, mas há encomendas que antes passavam e agora são recusadas, e recibos que antes não saíam e agora saem: vê a tabela.
+Acrescenta o suporte ao Moloni ON e passa a exigir o `laravel-moloni` `^0.3.1`, também na plataforma clássica. Não foi retirado nem mudou de nome nenhum método público, evento, configuração ou estado, mas há encomendas que antes passavam e agora são recusadas, e recibos que antes não saíam e agora saem: vê a tabela.
 
 ### Atualizar da 0.2
 
 1. Lê também a secção `0.3.0` do CHANGELOG do `laravel-moloni`.
-2. `composer require noopstudios/laravel-commerce:^0.3 -W`. Se o projeto também pede o `laravel-moloni` no `composer.json`, junta `noopstudios/laravel-moloni:^0.3` ao mesmo comando.
+2. `composer require noopstudios/laravel-commerce:^0.3 -W`. Se o projeto também pede o `laravel-moloni` no `composer.json`, junta `noopstudios/laravel-moloni:^0.3.1` ao mesmo comando.
 3. `php artisan migrate`, **antes** de o código novo receber pedidos ou de os workers arrancarem. A migração é do `laravel-moloni`; este pacote não traz nenhuma.
 4. `php artisan config:cache`, se usas a cache de configuração, e `php artisan queue:restart`.
 5. `php artisan moloni:check`.
