@@ -95,11 +95,16 @@ function platformCount(DocumentType $type): int
     return InvoiceDocument::query()->where('type', $type)->count();
 }
 
-/** Adopts a document as Moloni::adopt() leaves it, without reading it from Moloni, which showed $reconciled cents of it settled. */
-function platformAdopt(Order $order, DocumentType $type, int $cents, int $reconciled = 0): InvoiceDocument
+/**
+ * Adopts a document as Moloni::adopt() leaves it, without reading it from Moloni, which showed
+ * $reconciled cents of it settled by the documents $by.
+ *
+ * @param  list<int>  $by
+ */
+function platformAdopt(Order $order, DocumentType $type, int $cents, int $reconciled = 0, array $by = []): InvoiceDocument
 {
     $document = Moloni::adoptKnown(new KnownDocument($type, 500, 1, 'BY-HAND', 'X/1', $cents, '509999999', now()), $order);
-    $document->update(['customer_id' => 1, 'payload' => ['adopted' => ['source' => 'moloni', 'creditable' => false, 'reconciled_cents' => $reconciled]]]);
+    $document->update(['customer_id' => 1, 'payload' => ['adopted' => ['source' => 'moloni', 'creditable' => false, 'reconciled_cents' => $reconciled, 'reverse_document_ids' => $by]]]);
 
     return $document;
 }
@@ -605,6 +610,25 @@ it('keeps what Moloni showed settled apart from what is paid later, until it is 
     $receipt->update(['status' => DocumentStatus::Voided]);
     Commerce::voidPayment($payment, 'Returned');
     expectChargeableUpTo($order, 2016, 'only has 20.16 left');
+});
+
+it('counts an imported payment once when its receipt was adopted for the order', function () {
+    Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
+    $invoice = platformAdopt($order, DocumentType::Invoice, 3016, reconciled: 1000, by: [502]);
+    platformAdoptOn($invoice, DocumentType::Receipt, 502, 1000, $order);
+    Commerce::importPayment([[$order, 1000]], PaymentMethod::Transfer, now(), 'old-1');
+
+    expectChargeableUpTo($order, 2016, 'only has 20.16 left');
+});
+
+it('does not take a receipt issued after the adoption for what Moloni showed settled then', function () {
+    Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
+    $invoice = platformAdopt($order, DocumentType::Invoice, 3016, reconciled: 1000, by: [502]);
+    platformAdoptOn($invoice, DocumentType::Receipt, 503, 500, $order);
+
+    expectChargeableUpTo($order, 1516, 'Moloni shows 10.00 settled');
 });
 
 it('does not charge an order whose document Moloni issued for another total, until it is replaced', function (BillingFlow $flow) {

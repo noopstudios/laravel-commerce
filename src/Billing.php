@@ -157,29 +157,37 @@ class Billing
     /**
      * Refuses an amount above what the invoice owes once every payment made has its receipt.
      * Payments without one linked to it are taken off here, the others already are. So is what
-     * Moloni showed settled when it was adopted and no adopted document accounts for, cancelled
-     * ones included; an imported payment waiting for its receipt is part of that. It is not
-     * adoptionGapCents(), which the receipts issued since make smaller.
+     * Moloni showed settled when the invoice was adopted and no document adopted since accounts
+     * for, cancelled ones included; an imported payment waiting for its receipt is part of that.
+     * It is not adoptionGapCents(), which the receipts issued since make smaller.
      */
     private function assertOwed(Model&Payable $payable, InvoiceDocument $invoice, int $amountCents): void
     {
-        $settling = $invoice->settledBy()->with('document')->get()->filter(fn (InvoiceDocumentLink $link) => $link->document?->type->settlesDebt() === true);
-        $adoptedCents = (int) $settling->filter(fn (InvoiceDocumentLink $link) => isset($link->document?->payload['adopted']))->sum('amount_cents');
-        $receipted = $settling->pluck('document')
-            ->filter(fn (?InvoiceDocument $document) => $document !== null && $document->status->isLive() && $document->invoiceable_type === (new Payment)->getMorphClass())
-            ->pluck('invoiceable_id');
+        $snapshot = $invoice->payload['adopted'] ?? [];
+        $ofPayment = fn (?InvoiceDocument $document) => $document?->invoiceable_type === (new Payment)->getMorphClass();
+
+        $links = $invoice->settledBy()->with('document')->get()->filter(fn (InvoiceDocumentLink $link) => $link->document?->type->settlesDebt() === true);
+        $adopted = $links->filter(fn (InvoiceDocumentLink $link) => isset($link->document?->payload['adopted']));
+        $receipts = $links->filter(fn (InvoiceDocumentLink $link) => $link->document?->type === DocumentType::Receipt && $link->document->status->isLive());
 
         $waiting = PaymentAllocation::query()
             ->where('payable_type', $payable->getMorphClass())
             ->where('payable_id', $payable->getKey())
-            ->whereNotIn('payment_id', $receipted)
+            ->whereNotIn('payment_id', $receipts->pluck('document')->filter($ofPayment)->pluck('invoiceable_id'))
             ->whereHas('payment', fn ($payment) => $payment->whereNull('voided_at'))
             ->with('payment')
             ->get();
-
         $importedCents = (int) $waiting->filter(fn (PaymentAllocation $allocation) => $allocation->payment?->source === PaymentSource::Import)->sum('amount_cents');
-        $unrecordedCents = max(0, ($invoice->payload['adopted']['reconciled_cents'] ?? 0) - $adoptedCents - $importedCents);
-        $owedCents = max(0, $invoice->outstandingCents() - (int) $waiting->sum('amount_cents') - $unrecordedCents);
+        $paidCents = (int) $waiting->sum('amount_cents') - $importedCents;
+
+        // A receipt adopted for anything but its payment is taken for that of an imported one.
+        $importedCents = max(0, $importedCents - (int) $receipts->intersect($adopted)->reject(fn (InvoiceDocumentLink $link) => $ofPayment($link->document))->sum('amount_cents'));
+
+        // One issued after the adoption is not in what Moloni showed then, when it said which were.
+        $shownIds = $snapshot['reverse_document_ids'] ?? [];
+        $shownCents = (int) $adopted->filter(fn (InvoiceDocumentLink $link) => $shownIds === [] || in_array($link->document?->document_id, $shownIds))->sum('amount_cents');
+        $unrecordedCents = max(0, ($snapshot['reconciled_cents'] ?? 0) - $shownCents - $importedCents);
+        $owedCents = max(0, $invoice->outstandingCents() - $paidCents - $importedCents - $unrecordedCents);
 
         if ($amountCents <= $owedCents) {
             return;
