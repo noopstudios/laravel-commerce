@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Str;
 use Noop\Commerce\Billing;
 use Noop\Commerce\Enums\BillingFlow;
 use Noop\Commerce\Enums\OrderStatus;
@@ -757,6 +758,38 @@ it('lets a database concurrency error through, so the transaction is retried', f
         }, 3);
     })->toThrow(PDOException::class, 'Deadlock')
         ->and($runs)->toBe(3);
+});
+
+it('reports each different problem of a payable once', function () {
+    Exceptions::fake();
+    Moloni::fake();
+    $order = new class extends Order
+    {
+        public static int $problem = 0;
+
+        public function toInvoiceData(): InvoiceData
+        {
+            // The message of what is thrown changes in every read.
+            return match (self::$problem) {
+                1 => throw new RuntimeException('No room '.Str::random()),
+                2 => throw new RuntimeException('No guest '.Str::random()),
+                default => parent::toInvoiceData(),
+            };
+        }
+    };
+    config(['commerce.models.order' => $order::class]);
+    $stale = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
+
+    foreach ([1, 2, 0] as $reported => $problem) {
+        $order::$problem = $problem;
+        // Without a problem of its own, the total of the other platform.
+        config(['moloni.platform' => $problem === 0 ? 'on' : 'classic']);
+        Artisan::call('commerce:recover');
+        Artisan::call('commerce:recover');
+        Exceptions::assertReportedCount($reported + 1);
+    }
+
+    expect(platformDocument($stale, DocumentType::Invoice))->toBeNull();
 });
 
 it('recovers the other payables when the cache fails', function () {
