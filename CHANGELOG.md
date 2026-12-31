@@ -4,7 +4,26 @@ Todas as alterações relevantes deste pacote ficam aqui. O formato segue o [Kee
 
 ## Por publicar
 
-Precisa da versão do `laravel-moloni` que traz o Moloni ON, também na plataforma clássica. Corre `php artisan migrate` antes de arrancar o código novo.
+Acrescenta o suporte ao Moloni ON e passa a exigir o `laravel-moloni` `^0.3`, também na plataforma clássica. Não foi retirado nem mudou de nome nenhum método público, evento, configuração ou estado, mas há encomendas que antes passavam e agora são recusadas: vê a tabela.
+
+### Atualizar da 0.2
+
+1. Lê também a secção `0.3.0` do CHANGELOG do `laravel-moloni`.
+2. `composer require noopstudios/laravel-commerce:^0.3 -W`. Se o projeto também pede o `laravel-moloni` no `composer.json`, junta `noopstudios/laravel-moloni:^0.3` ao mesmo comando.
+3. `php artisan migrate`, **antes** de o código novo receber pedidos ou de os workers arrancarem. A migração é do `laravel-moloni`; este pacote não traz nenhuma.
+4. `php artisan config:cache`, se usas a cache de configuração, e `php artisan queue:restart`.
+5. `php artisan moloni:check`.
+
+O `.env`, a configuração e as definições ficam como estão.
+
+### O que pode exigir alterações no projeto
+
+| Se o teu projeto… | Então |
+|---|---|
+| importa encomendas com faturas já adotadas | `Order::confirm()` recusa a encomenda se as linhas não somarem o total da fatura. Trata a `DocumentNotIssuable` e corrige as linhas, que continuam editáveis. |
+| muda `toInvoiceData()` numa subclasse ou num modelo próprio | O total desses dados tem de ser o da encomenda; senão `confirm()`, `multibanco()`, `mbway()`, a pró-forma e a fatura do circuito B lançam `DocumentNotIssuable`. |
+| apanha ou espera nos testes a exceção original do teu `toInvoiceData()` | Chega dentro de uma `DocumentNotIssuable`: a original está em `getPrevious()`. |
+| simula toda a facade `Moloni` nos testes | O pacote chama agora `Moloni::referenceFor()`. Usa `Moloni::fake()` ou `Moloni::partialMock()`. |
 
 ### Adicionado
 
