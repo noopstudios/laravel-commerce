@@ -471,6 +471,32 @@ it('reports an invoice requested for another total than the order, and keeps it'
         ->and(platformDocument($order, DocumentType::Invoice)?->expected_total_cents)->toBe(3017);
 });
 
+it('charges an order confirmed before its invoice was adopted only up to what that invoice owes', function () {
+    Moloni::fake();
+    Eupago::fake();
+    $order = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
+    platformAdopt($order, DocumentType::Invoice, 3015);
+
+    expect(fn () => Commerce::multibanco($order))->toThrow(DocumentNotIssuable::class, '30.15')
+        ->and(Commerce::multibanco($order, 3015)->getAttribute('amount_cents'))->toBe(3015);
+
+    // Its receipt counts.
+    $payment = platformPay($order, 1000);
+
+    expect(platformDocument($payment, DocumentType::Receipt)?->status)->toBe(DocumentStatus::Issued)
+        ->and(fn () => Commerce::mbway($order, '912345678', 2016))->toThrow(DocumentNotIssuable::class, '20.15')
+        ->and(Commerce::mbway($order, '912345678', 2015)->getAttribute('amount_cents'))->toBe(2015);
+});
+
+it('charges the whole order when its adopted invoice is a cent more', function () {
+    Moloni::fake();
+    Eupago::fake();
+    $order = platformWithoutSync(fn () => platformOrder());
+    platformAdopt($order, DocumentType::Invoice, 3017);
+
+    expect(Commerce::multibanco($order)->getAttribute('amount_cents'))->toBe(3016);
+});
+
 it('settles an order paid under the other platform with the invoice issued by hand', function (BillingFlow $flow, DocumentType $type, int $receipts) {
     Exceptions::fake();
     Moloni::fake();

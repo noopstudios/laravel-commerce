@@ -136,7 +136,7 @@ class EupagoBridge
             throw new CommerceException("The amount of {$amountCents} cents for {$label} must be greater than zero and at most the {$dueCents} it owes.");
         }
 
-        app(Billing::class)->assertIssuable($payable);
+        app(Billing::class)->assertChargeable($payable, $amountCents);
 
         return $amountCents;
     }

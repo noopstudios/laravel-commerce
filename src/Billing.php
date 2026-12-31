@@ -118,6 +118,32 @@ class Billing
     }
 
     /**
+     * assertIssuable() before asking for this amount. An adopted invoice was issued outside the
+     * package and may be a cent off the payable's total: up to what it still owes can be asked for,
+     * since that is what receipts can settle. An adopted invoice-receipt owes nothing.
+     *
+     * @throws DocumentNotIssuable
+     */
+    public function assertChargeable(Model&Payable $payable, int $amountCents): void
+    {
+        $invoice = $this->liveInvoice($payable->getMorphClass(), $payable->getKey());
+
+        if (! isset($invoice->payload['adopted'])) {
+            $this->assertIssuable($payable);
+
+            return;
+        }
+
+        if ($amountCents > ($owedCents = $invoice->outstandingCents())) {
+            throw new DocumentNotIssuable(__(':payable cannot be charged :amount: its Moloni document only has :owed left to pay.', [
+                'payable' => $payable->paymentLabel(),
+                'amount' => number_format($amountCents / 100, 2, '.', ''),
+                'owed' => number_format($owedCents / 100, 2, '.', ''),
+            ]));
+        }
+    }
+
+    /**
      * The same for a document that is always a new one (a pro-forma), whatever the payable has.
      *
      * @throws DocumentNotIssuable
