@@ -20,9 +20,9 @@ use Noop\Moloni\Data\PaymentData;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Events\DocumentIssued;
-use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Facades\Moloni;
 use Noop\Moloni\Models\InvoiceDocument;
+use Throwable;
 
 /**
  * Requests the Moloni documents a payable is missing. Paying never depends on invoicing: nothing
@@ -124,12 +124,10 @@ class Billing
      */
     public function assertNewDocumentIssuable(Model&Payable&Invoiceable $payable): void
     {
-        $data = $payable->toInvoiceData();
-
         try {
-            // The reference as Moloni::invoice() sends it.
-            app(Platform::class)->assertRequestable('#'.$payable->invoiceReference(), $data);
-        } catch (MoloniException $e) {
+            $data = $payable->toInvoiceData();
+            app(Platform::class)->assertRequestable(Moloni::referenceFor($payable), $data);
+        } catch (Throwable $e) { // toInvoiceData() is the host's: it may throw anything.
             throw new DocumentNotIssuable(__(':payable cannot be invoiced: :reason', ['payable' => $payable->paymentLabel(), 'reason' => $e->getMessage()]), previous: $e);
         }
 
@@ -217,7 +215,9 @@ class Billing
         if ($confirmed && ! $this->hasInvoice($order, $retryFailed)) {
             // Moloni invoices whatever the lines add up to now, without knowing the order's total.
             $this->assertIssuable($order);
-            Moloni::invoice($order, $order->payment_terms_days);
+            $document = Moloni::invoice($order, $order->payment_terms_days);
+            // Moloni read toInvoiceData() again. The document stays, whatever its total.
+            self::assertSameTotal($order, $document->expected_total_cents);
         }
     }
 
@@ -247,11 +247,17 @@ class Billing
         }
 
         $this->assertIssuable($payable);
-        $this->whileLocked($allocation->payment_id, function (Payment $payment) use ($payable, $allocation, $retryFailed) {
+        $document = null;
+        $this->whileLocked($allocation->payment_id, function (Payment $payment) use ($payable, $allocation, $retryFailed, &$document) {
             if (! $this->hasInvoiceReceipt($payable, $allocation, $retryFailed)) {
-                Moloni::invoiceReceipt($payable, new PaymentData($payment->method->value, $payment->paid_at, $allocation->amount_cents));
+                $document = Moloni::invoiceReceipt($payable, new PaymentData($payment->method->value, $payment->paid_at, $allocation->amount_cents));
             }
         });
+
+        // As in syncInvoice(), and outside the lock: throwing in its transaction would undo the document.
+        if ($document !== null) {
+            self::assertSameTotal($payable, $document->expected_total_cents);
+        }
     }
 
     /**

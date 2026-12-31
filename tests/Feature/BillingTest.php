@@ -148,7 +148,7 @@ it('keeps the order paid when its invoice-receipt fails or cannot be requested',
         },
     ],
     'the request throws' => [
-        fn () => Moloni::shouldReceive('invoiceReceipt')->andThrow(new RuntimeException('Moloni is down')),
+        fn () => Moloni::partialMock()->shouldReceive('invoiceReceipt')->andThrow(new RuntimeException('Moloni is down')),
         function () {
             expect(InvoiceDocument::query()->count())->toBe(0);
             Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'Moloni is down');

@@ -14,12 +14,15 @@ use Noop\Commerce\Filament\Actions\RecordPaymentAction;
 use Noop\Commerce\Filament\Resources\Orders\OrderResource;
 use Noop\Commerce\Models\Order;
 use Noop\Commerce\Models\Payment;
+use Noop\Commerce\Tests\Fixtures\Booking;
 use Noop\Commerce\Tests\Fixtures\LosingOnPlatform;
 use Noop\Commerce\Tests\Fixtures\User;
 use Noop\Eupago\Facades\Eupago;
 use Noop\Eupago\Models\PaymentAttempt;
 use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\CreditLine;
+use Noop\Moloni\Data\InvoiceData;
+use Noop\Moloni\Data\InvoiceLine;
 use Noop\Moloni\Data\KnownDocument;
 use Noop\Moloni\Data\PaymentData;
 use Noop\Moloni\Enums\DocumentStatus;
@@ -83,6 +86,15 @@ function platformDocument(Order|Payment $invoiceable, DocumentType $type): ?Invo
 function platformCount(DocumentType $type): int
 {
     return InvoiceDocument::query()->where('type', $type)->count();
+}
+
+/** Adopts a document as Moloni::adopt() leaves it, without reading it from Moloni. */
+function platformAdopt(Order $order, DocumentType $type, int $cents): InvoiceDocument
+{
+    $document = Moloni::adoptKnown(new KnownDocument($type, 500, 1, 'BY-HAND', 'X/1', $cents, '509999999', now()), $order);
+    $document->update(['customer_id' => 1, 'payload' => ['adopted' => ['source' => 'moloni', 'creditable' => false]]]);
+
+    return $document;
 }
 
 /** Runs $during as if the process died before its after-commit sync. */
@@ -380,8 +392,7 @@ it('waits for a document lost on Moloni ON without failing it or issuing another
         ->and($on->inserts)->toBe(1)
         ->and(InvoiceDocument::query()->count())->toBe(1);
 
-    // Past the 5 minutes, and past the 10 that job, released on a sync queue, may keep its unique lock.
-    travel(601)->seconds();
+    travel(61)->seconds();
     Moloni::reconcile($invoice);
 
     // Sent once more, and the receipt that waited for it follows.
@@ -410,3 +421,70 @@ it('requests nothing in place of a lost document reissued and still unconfirmed'
         ->and(OrderResource::documentMissing($order->refresh()))->toBeFalse()
         ->and(InvoiceDocument::query()->count())->toBe(2);
 })->with('platforms');
+
+it('refuses to charge a host payable whose invoice data cannot be read', function () {
+    Eupago::fake();
+    $booking = new class extends Booking
+    {
+        public function toInvoiceData(): InvoiceData
+        {
+            throw new RuntimeException('The booking has no room.');
+        }
+    };
+    $booking->forceFill(['id' => 1]);
+
+    try {
+        Commerce::multibanco($booking);
+        $refusal = null;
+    } catch (DocumentNotIssuable $e) {
+        $refusal = $e;
+    }
+
+    expect($refusal?->getMessage())->toContain('The booking has no room.')
+        ->and($refusal?->getPrevious())->toBeInstanceOf(RuntimeException::class)
+        ->and(PaymentAttempt::query()->count())->toBe(0);
+});
+
+it('reports an invoice requested for another total than the order, and keeps it', function () {
+    Exceptions::fake();
+    Moloni::fake();
+    $order = new class extends Order
+    {
+        public static int $reads = 0;
+
+        /** Costs a cent more from the third read on: the one that Moloni freezes. */
+        public function toInvoiceData(): InvoiceData
+        {
+            $data = parent::toInvoiceData();
+
+            return ++self::$reads < 3 ? $data : new InvoiceData(customer: $data->customer, lines: [...$data->lines, new InvoiceLine('Late', 1, '0.01', 0, 'M07')]);
+        }
+    };
+    $order->forceFill(platformDraft(BillingFlow::InvoiceFirst)->getAttributes());
+    $order->exists = true;
+
+    $order->confirm();
+
+    Exceptions::assertReported(fn (DocumentNotIssuable $e) => str_contains($e->getMessage(), 'has a total of 30.16, but its Moloni document has 30.17'));
+    expect($order->refresh()->status)->toBe(OrderStatus::PendingPayment)
+        ->and(platformDocument($order, DocumentType::Invoice)?->status)->toBe(DocumentStatus::Issued)
+        ->and(platformDocument($order, DocumentType::Invoice)?->expected_total_cents)->toBe(3017);
+});
+
+it('settles an order paid under the other platform with the invoice issued by hand', function (BillingFlow $flow, DocumentType $type, int $receipts) {
+    Exceptions::fake();
+    Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder($flow));
+    config(['moloni.platform' => 'on']);
+    platformPay($order, 3016);
+    expect(OrderResource::documentMissing($order->refresh()))->toBeTrue();
+
+    platformAdopt($order, $type, 3016);
+    app(Billing::class)->sync($order, retryFailed: true);
+
+    expect(OrderResource::documentMissing($order->refresh()))->toBeFalse()
+        ->and(platformCount(DocumentType::Receipt))->toBe($receipts);
+})->with([
+    'circuit A' => [BillingFlow::PayFirst, DocumentType::InvoiceReceipt, 0],
+    'circuit B' => [BillingFlow::InvoiceFirst, DocumentType::Invoice, 1],
+]);
