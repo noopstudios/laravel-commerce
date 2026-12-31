@@ -36,6 +36,7 @@ use Noop\Moloni\Data\PaymentData;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Enums\FailureType;
+use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Facades\Moloni;
 use Noop\Moloni\Jobs\IssueDocument;
 use Noop\Moloni\Models\InvoiceDocument;
@@ -674,6 +675,61 @@ it('counts a payment once when its receipt changes while the charge is checked',
     expect(fn () => app(Billing::class)->assertChargeable($order, 2016))->toThrow(DocumentNotIssuable::class, 'only has 20.15 left');
 })->with(['it fails' => [true], 'it is issued' => [false]]);
 
+it('issues against the new invoice the receipt that failed on the replaced one', function (BillingFlow $flow, Closure $replace) {
+    Exceptions::fake();
+    $moloni = Moloni::fake();
+    $order = platformOrder($flow);
+    $invoice = $flow === BillingFlow::InvoiceFirst ? platformDocument($order, DocumentType::Invoice) : Moloni::invoice($order);
+    assert($invoice !== null);
+    $moloni->failNext(FailureType::Validation);
+    $payment = platformPay($order, 3016);
+    $replace($invoice, $order);
+    $sync = fn () => app(Billing::class)->sync($order, retryFailed: true);
+
+    // Fails again, then is sent again under its own key, while another sync gets there first.
+    $moloni->failNext(FailureType::Validation);
+    $sync();
+    $failed = platformDocument($payment, DocumentType::Receipt);
+    expect(platformCount(DocumentType::Receipt))->toBe(2)
+        ->and($failed?->status)->toBe(DocumentStatus::Failed);
+    $nested = 0;
+    DB::listen(function (QueryExecuted $query) use ($sync, &$nested) {
+        if ($nested === 0 && str_contains($query->sql, '"payment_allocations"."payment_id"')) {
+            $nested++;
+            $sync();
+        }
+    });
+    $sync();
+    $sync();
+
+    expect($nested)->toBe(1)
+        ->and(platformCount(DocumentType::Receipt))->toBe(2)
+        ->and($failed?->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and(platformDocument($order, DocumentType::Invoice)?->is($invoice))->toBeFalse()
+        ->and(platformDocument($order, DocumentType::Invoice)?->outstandingCents())->toBe(0)
+        ->and(OrderResource::documentMissing($order->refresh()))->toBeFalse();
+})->with(BillingFlow::cases())->with([
+    'reissued' => [fn (InvoiceDocument $invoice) => Moloni::reissue($invoice)],
+    'cancelled' => [function (InvoiceDocument $invoice, Order $order) {
+        Moloni::cancel($invoice, 'Another total');
+        Moloni::invoice($order);
+    }],
+]);
+
+it('requests nothing else while the first receipt of a payment may still exist', function (DocumentStatus $status) {
+    Moloni::fake();
+    $order = platformOrder(BillingFlow::InvoiceFirst);
+    $payment = platformPay($order, 3016);
+    platformDocument($payment, DocumentType::Receipt)?->update(['status' => $status]);
+    // Replaced behind the package's back: Moloni::reissue() and cancel() refuse it.
+    platformDocument($order, DocumentType::Invoice)?->update(['status' => DocumentStatus::Superseded]);
+    Moloni::invoice($order);
+
+    app(Billing::class)->sync($order, retryFailed: true);
+
+    expect(platformCount(DocumentType::Receipt))->toBe(1);
+})->with(DocumentStatus::live());
+
 it('charges a circuit A order in full once its smaller adopted invoice is cancelled', function () {
     Moloni::fake();
     $eupago = Eupago::fake();
@@ -688,6 +744,26 @@ it('charges a circuit A order in full once its smaller adopted invoice is cancel
     $eupago->pay($attempt);
 
     expect(platformDocument($order, DocumentType::InvoiceReceipt)?->expected_total_cents)->toBe(3016);
+});
+
+it('requests by itself no receipt of an invoice the application only told it about, in circuit A', function () {
+    Exceptions::fake();
+    Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder());
+    $invoice = Moloni::adoptKnown(new KnownDocument(DocumentType::Invoice, 500, 1, 'BY-HAND', 'X/1', 3016, '509999999', now()), $order);
+
+    $payment = platformPay($order, 3016);
+    Artisan::call('commerce:recover');
+
+    Exceptions::assertNothingReported();
+    expect(OrderResource::documentMissing($order->refresh()))->toBeTrue()
+        ->and(fn () => app(Billing::class)->sync($order, retryFailed: true))->toThrow(MoloniException::class);
+
+    Moloni::adoptKnown(new KnownDocument(DocumentType::Receipt, 501, 1, 'BY-HAND-R', 'R/1', 3016, '509999999', now(), [[$invoice, 3016]]), $payment);
+    app(Billing::class)->sync($order, retryFailed: true);
+
+    expect(OrderResource::documentMissing($order))->toBeFalse()
+        ->and(platformCount(DocumentType::Receipt))->toBe(1);
 });
 
 it('does not take a receipt issued after the adoption for what Moloni showed settled then', function () {

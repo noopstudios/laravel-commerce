@@ -16,6 +16,7 @@ use Noop\Commerce\Exceptions\DocumentNotIssuable;
 use Noop\Commerce\Models\Order;
 use Noop\Commerce\Models\Payment;
 use Noop\Commerce\Models\PaymentAllocation;
+use Noop\Moloni\Actions\AdoptDocument;
 use Noop\Moloni\Classic\ClassicPlatform;
 use Noop\Moloni\Contracts\Invoiceable;
 use Noop\Moloni\Contracts\Platform;
@@ -415,10 +416,16 @@ class Billing
                 continue;
             }
 
+            // Moloni always refuses it: the application records that receipt, too. Asked for by the
+            // operator, the refusal says why.
+            if (! $retryFailed && $payable->billingFlow() === BillingFlow::PayFirst && AdoptDocument::isKnown($invoices[0][0])) {
+                continue;
+            }
+
             $this->whileLocked($payment->id, function (Payment $payment) use ($invoices, $retryFailed) {
                 if (! $this->hasReceipt($payment, $retryFailed)) {
                     $cents = array_sum(array_column($invoices, 1));
-                    Moloni::receipt($payment, $invoices, new PaymentData($payment->method->value, $payment->paid_at, $cents), $this->receiptKey($payment));
+                    Moloni::receipt($payment, $invoices, new PaymentData($payment->method->value, $payment->paid_at, $cents), $this->receiptKey($payment, array_column($invoices, 0)));
                 }
             });
         }
@@ -443,10 +450,13 @@ class Billing
     /**
      * The same key returns a failed receipt and sends it again. Each receipt cancelled in Moloni
      * moves the key on, so a replacement is a new receipt. Each platform has its own keys (classic
-     * the original ones): a receipt that failed on another cannot be sent again. Call under the
-     * payment's lock: the count is stable there while the payment has no live receipt.
+     * the original ones): a receipt that failed on another cannot be sent again. One that failed on
+     * invoices replaced since cannot either: those that replaced them have their own key. Call under
+     * the payment's lock, once it has no live receipt: what is read here is stable there.
+     *
+     * @param  list<InvoiceDocument>  $invoices  What the receipt is to settle.
      */
-    private function receiptKey(Payment $payment): string
+    private function receiptKey(Payment $payment, array $invoices): string
     {
         $platform = app(Platform::class)->key();
         $key = $platform === ClassicPlatform::KEY ? "payment-{$payment->id}" : "payment-{$payment->id}-{$platform}";
@@ -458,7 +468,20 @@ class Billing
             ->where('status', DocumentStatus::Voided)
             ->count();
 
-        return $voided === 0 ? $key : "{$key}-{$voided}";
+        $key = $voided === 0 ? $key : "{$key}-{$voided}";
+        $failed = InvoiceDocument::query()
+            ->where('operation_key', InvoiceDocument::operationKey(DocumentType::Receipt, $payment, $key))
+            ->where('status', DocumentStatus::Failed)
+            ->first();
+        $ids = array_column($invoices, 'id');
+        sort($ids);
+
+        if ($failed === null || $failed->links()->orderBy('associated_document_id')->pluck('associated_document_id')->all() === $ids) {
+            return $key;
+        }
+
+        // Hashed: a receipt may settle more invoices than a key has room for.
+        return $key.'-'.md5(implode(',', $ids));
     }
 
     /**
