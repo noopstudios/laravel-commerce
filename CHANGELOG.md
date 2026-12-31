@@ -4,7 +4,7 @@ Todas as alterações relevantes deste pacote ficam aqui. O formato segue o [Kee
 
 ## Por publicar
 
-Acrescenta o suporte ao Moloni ON e passa a exigir o `laravel-moloni` `^0.3`, também na plataforma clássica. Não foi retirado nem mudou de nome nenhum método público, evento, configuração ou estado, mas há encomendas que antes passavam e agora são recusadas: vê a tabela.
+Acrescenta o suporte ao Moloni ON e passa a exigir o `laravel-moloni` `^0.3`, também na plataforma clássica. Não foi retirado nem mudou de nome nenhum método público, evento, configuração ou estado, mas há encomendas que antes passavam e agora são recusadas, e recibos que antes não saíam e agora saem: vê a tabela.
 
 ### Atualizar da 0.2
 
@@ -20,9 +20,13 @@ O `.env`, a configuração e as definições ficam como estão.
 
 | Se o teu projeto… | Então |
 |---|---|
-| importa encomendas com faturas já adotadas | `Order::confirm()` recusa a encomenda se as linhas não somarem o total da fatura. Trata a `DocumentNotIssuable` e corrige as linhas, que continuam editáveis. |
-| muda `toInvoiceData()` numa subclasse ou num modelo próprio | O total desses dados tem de ser o da encomenda; senão `confirm()`, `multibanco()`, `mbway()`, a pró-forma e a fatura do circuito B lançam `DocumentNotIssuable`. |
-| apanha ou espera nos testes a exceção original do teu `toInvoiceData()` | Chega dentro de uma `DocumentNotIssuable`: a original está em `getPrevious()`. |
+| importa encomendas com faturas já adotadas | `Order::confirm()` recusa a encomenda se as linhas não somarem o total da fatura, mesmo que somem zero. Trata a `DocumentNotIssuable` e corrige as linhas, que continuam editáveis. |
+| cobra encomendas com faturas adotadas | `multibanco()` e `mbway()` recusam o que o Moloni já dava como liquidado na adoção e não está registado aqui. Acaba a importação (o pagamento e o recibo dele, ou a nota de crédito) antes de cobrar. |
+| tem encomendas do circuito A com uma fatura normal (adotada, ou convertida de uma pró-forma) | O pagamento delas passa a pedir um recibo; antes a fatura ficava por liquidar no Moloni sem aviso. O `commerce:recover` pede também os das últimas 24 horas, e **Emitir documentos** os mais antigos, que o painel mostra em falta. Se já passaste algum desses recibos à mão, adota-o **antes** de atualizar: `Moloni::adopt(DocumentType::Receipt, $id, $payment)`. |
+| muda `toInvoiceData()` numa subclasse ou num modelo próprio | O total desses dados tem de ser o da encomenda; senão `confirm()`, `multibanco()`, `mbway()`, a pró-forma e a fatura do circuito B da `Order` lançam `DocumentNotIssuable`. É lido mais do que uma vez (na verificação e outra vez no pedido ao Moloni): tem de dar sempre o mesmo e não pode ter efeitos. |
+| só gera a referência de `invoiceReference()` depois de confirmar | `confirm()` já a chama, dentro da transação: a referência tem de existir nessa altura. O mesmo vale para `multibanco()`, `mbway()` e a pró-forma. |
+| apanha ou espera nos testes a exceção original do teu `toInvoiceData()` | Na verificação (`confirm()`, `multibanco()`, `mbway()`, pró-forma, `Billing::sync()`) chega dentro de uma `DocumentNotIssuable`, com a original em `getPrevious()`; o mesmo para `invoiceReference()`. Passam como são os erros de concorrência da base de dados (deadlock, serialização, espera por um bloqueio), para a transação se poder repetir, e o que for lançado já dentro do pedido ao Moloni. |
+| vai mudar de plataforma do Moloni | Limpa ou volta a mapear antes os `moloni_product_id` das linhas em rascunho e dos teus produtos: são ids da plataforma antiga. |
 | simula toda a facade `Moloni` nos testes | O pacote chama agora `Moloni::referenceFor()`. Usa `Moloni::fake()` ou `Moloni::partialMock()`. |
 
 ### Adicionado
@@ -34,12 +38,15 @@ O `.env`, a configuração e as definições ficam como estão.
 ### Alterado
 
 - **Ao atualizar, também na plataforma clássica:**
-  - `Order::confirm()` chama `toInvoiceData()` e recusa uma encomenda cujas linhas não somem o total do documento: o de uma fatura já adotada ou, numa subclasse, o do seu `toInvoiceData()`. Uma importação com diferenças de cêntimos passa a parar aqui, com as linhas ainda editáveis.
-  - `Commerce::multibanco()`, `Commerce::mbway()` e a ação **Pró-forma** recusam um payable cujo total não é o do seu documento, ou o que o Moloni faturaria. Um `toInvoiceData()` que lança uma exceção dá também `DocumentNotIssuable`, com a original em `getPrevious()`. Os pagamentos já recebidos registam-se sempre.
-  - Com um documento adotado, `multibanco()` e `mbway()` recusam só um valor acima do que ele ainda deve: uma fatura com cêntimos a menos cobra-se até ao valor dela, e uma encomenda com uma fatura-recibo adotada já não se cobra.
-  - `Billing::sync()` recusa a fatura do circuito B de uma encomenda cujo total não é o que o Moloni faturaria, em vez de a emitir por outro valor. Se o documento pedido ficar mesmo assim com outro total (o `toInvoiceData()` mudou entretanto), `sync()` lança `DocumentNotIssuable`, que os caminhos automáticos reportam; o documento fica como está.
+  - `Order::confirm()` recusa uma encomenda cujas linhas não somem o total do documento: o de uma fatura já adotada (também quando a encomenda é de total zero) ou, sem documento, o do `toInvoiceData()`, que chama. Uma encomenda de total zero sem documento confirma-se como antes, sem verificação. Uma importação com diferenças de cêntimos passa a parar aqui, com as linhas ainda editáveis.
+  - `Commerce::multibanco()`, `Commerce::mbway()` e a ação **Pró-forma** recusam um payable cujo total não é o do seu documento, ou o que o Moloni faturaria. Um `toInvoiceData()` que lança uma exceção dá também `DocumentNotIssuable`, com a original em `getPrevious()` (exceto os erros de concorrência da base de dados). Os pagamentos já recebidos registam-se sempre.
+  - A verificação tem limites. Com um documento vivo só se comparam totais: o `toInvoiceData()` não é lido. Sem ele, verificam-se o total e os limites de texto do Moloni ON, mas não a moeda, uma referência vazia, o motivo de isenção em falta nem o que só o Moloni sabe (produtos, taxas, séries): isso só falha ao pedir o documento.
+  - `multibanco()` e `mbway()` recusam um valor acima do que o documento vivo ainda deve, contando os pagamentos que ainda não têm recibo. Uma fatura adotada com cêntimos a menos cobra-se até ao valor dela, menos o que o Moloni já dava como liquidado na adoção e não está registado aqui. Uma encomenda com uma fatura-recibo viva, adotada, convertida ou pedida, já não se cobra.
+  - `multibanco()` e `mbway()` recusam uma encomenda cujo documento o Moloni emitiu com outro total (`error_type = total_mismatch`), até alguém o cancelar ou reemitir. O README diz como.
+  - No circuito A, uma encomenda que já tem uma fatura normal recebe um recibo pelo seu pagamento, e o painel avisa quando falta. Os pagamentos importados ficam de fora.
+  - `Billing::sync()` recusa a fatura do circuito B de uma `Order` cujo total não é o que o Moloni faturaria, em vez de a emitir por outro valor. Se o documento pedido ficar mesmo assim com outro total (o `toInvoiceData()` mudou entretanto), `sync()` lança `DocumentNotIssuable`, que os caminhos automáticos reportam; o documento fica como está. A ação **Pró-forma** avisa da mesma forma.
 - `Order::confirm()` volta a calcular também os valores guardados em cada linha, e só grava as linhas que mudam.
-- `commerce:recover` reporta uma só vez o que só se resolve com alguém a agir.
+- `commerce:recover` reporta uma só vez cada problema que só se resolve com alguém a agir.
 
 ## 0.2.0 — 2026-12-03
 
