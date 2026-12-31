@@ -1,0 +1,328 @@
+<?php
+
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Exceptions;
+use Noop\Commerce\Billing;
+use Noop\Commerce\Enums\BillingFlow;
+use Noop\Commerce\Enums\OrderStatus;
+use Noop\Commerce\Enums\PaymentMethod;
+use Noop\Commerce\Exceptions\DocumentNotIssuable;
+use Noop\Commerce\Facades\Commerce;
+use Noop\Commerce\Filament\Resources\Orders\OrderResource;
+use Noop\Commerce\Models\Order;
+use Noop\Commerce\Models\Payment;
+use Noop\Commerce\Tests\Fixtures\LosingOnPlatform;
+use Noop\Commerce\Tests\Fixtures\User;
+use Noop\Eupago\Facades\Eupago;
+use Noop\Eupago\Models\PaymentAttempt;
+use Noop\Moloni\Contracts\Platform;
+use Noop\Moloni\Data\CreditLine;
+use Noop\Moloni\Data\KnownDocument;
+use Noop\Moloni\Data\PaymentData;
+use Noop\Moloni\Enums\DocumentStatus;
+use Noop\Moloni\Enums\DocumentType;
+use Noop\Moloni\Enums\FailureType;
+use Noop\Moloni\Facades\Moloni;
+use Noop\Moloni\Models\InvoiceDocument;
+use Noop\Moloni\Settings\MoloniSettings;
+
+use function Pest\Laravel\travel;
+use function Pest\Laravel\travelTo;
+
+// What must hold on both Moloni platforms, and when an installation moves from one to the other.
+
+beforeEach(fn () => travelTo(Carbon::parse('2026-12-10 10:00:00')));
+
+// The cart of platformDraft() costs 30.16 on classic and 30.18 on Moloni ON.
+dataset('platforms', ['classic' => ['classic', 3016], 'on' => ['on', 3018]]);
+
+/**
+ * A draft whose VAT the platforms round differently: 0.014 + 23% is 0.01722, which classic makes
+ * 0.01 and 0.00, and Moloni ON 0.02 with VAT.
+ */
+function platformDraft(BillingFlow $flow = BillingFlow::PayFirst): Order
+{
+    $order = Order::factory()->create([
+        'billing_flow' => $flow,
+        'buyer_type' => User::class,
+        'buyer_id' => 7,
+        'billing_vat' => '509999999',
+        'is_business' => true,
+    ]);
+
+    foreach ([['A', '0.014', 1], ['B', '0.014', 1], ['C', '0.11', 1], ['D', '8.13008', 3]] as [$name, $price, $quantity]) {
+        $order->addItem(['name' => $name, 'unit_net_price' => $price, 'tax_rate' => 23], $quantity);
+    }
+
+    return $order;
+}
+
+function platformOrder(BillingFlow $flow = BillingFlow::PayFirst): Order
+{
+    $order = platformDraft($flow);
+    $order->confirm();
+
+    return $order;
+}
+
+function platformPay(Order $order, int $cents): Payment
+{
+    return Commerce::recordPayment([[$order, $cents]], PaymentMethod::Transfer, now());
+}
+
+function platformDocument(Order|Payment $invoiceable, DocumentType $type): ?InvoiceDocument
+{
+    return InvoiceDocument::query()->where('type', $type)
+        ->where('invoiceable_type', $invoiceable->getMorphClass())->where('invoiceable_id', $invoiceable->getKey())
+        ->latest('id')->first();
+}
+
+function platformCount(DocumentType $type): int
+{
+    return InvoiceDocument::query()->where('type', $type)->count();
+}
+
+/** Runs $during as if the process died before its after-commit sync. */
+function platformWithoutSync(Closure $during): mixed
+{
+    $billing = Mockery::mock(Billing::class)->makePartial();
+    $billing->shouldReceive('sync');
+    app()->instance(Billing::class, $billing);
+
+    try {
+        return $during();
+    } finally {
+        app()->forgetInstance(Billing::class);
+    }
+}
+
+it('charges a circuit A order exactly what its invoice-receipt has', function (string $platform, int $total) {
+    config(['moloni.platform' => $platform]);
+    Moloni::fake();
+    $eupago = Eupago::fake();
+    $order = platformOrder();
+
+    $attempt = Commerce::multibanco($order);
+    assert($attempt instanceof PaymentAttempt);
+    $eupago->pay($attempt);
+
+    $document = platformDocument($order, DocumentType::InvoiceReceipt);
+    expect($attempt->amount_cents)->toBe($total)
+        ->and($order->refresh()->status)->toBe(OrderStatus::Paid)
+        ->and((int) $order->items()->sum('total_cents'))->toBe($total)
+        ->and($document?->status)->toBe(DocumentStatus::Issued)
+        ->and($document?->platform)->toBe($platform)
+        ->and($document?->expected_total_cents)->toBe($total);
+})->with('platforms');
+
+it('settles invoices to the cent with partial and joint receipts', function (string $platform, int $total) {
+    config(['moloni.platform' => $platform]);
+    Moloni::fake();
+    $first = platformOrder(BillingFlow::InvoiceFirst);
+    $second = platformOrder(BillingFlow::InvoiceFirst);
+
+    platformPay($first, 1000);
+    $joint = Commerce::recordPayment([[$first, $total - 1000], [$second, $total]], PaymentMethod::Transfer, now());
+
+    expect(platformCount(DocumentType::Receipt))->toBe(2)
+        ->and(platformDocument($joint, DocumentType::Receipt)?->expected_total_cents)->toBe(2 * $total - 1000);
+
+    foreach ([$first, $second] as $order) {
+        expect($order->refresh()->status)->toBe(OrderStatus::Paid)
+            ->and(platformDocument($order, DocumentType::Invoice)?->expected_total_cents)->toBe($total)
+            ->and(platformDocument($order, DocumentType::Invoice)?->outstandingCents())->toBe(0);
+    }
+})->with('platforms');
+
+it('owes what the invoice owes after a credit note', function (string $platform) {
+    config(['moloni.platform' => $platform]);
+    Moloni::fake();
+    $order = platformOrder(BillingFlow::InvoiceFirst);
+    $invoice = platformDocument($order, DocumentType::Invoice);
+    assert($invoice !== null);
+
+    Moloni::creditNote($invoice, [new CreditLine(0, 1), new CreditLine(3, 1)]);
+    $due = Commerce::dueCents($order);
+
+    expect($due)->toBe($invoice->outstandingCents())->toBeLessThan($order->total_cents);
+
+    platformPay($order, $due);
+
+    expect($order->refresh()->status)->toBe(OrderStatus::Paid)
+        ->and($invoice->outstandingCents())->toBe(0);
+})->with('platforms');
+
+it('issues nothing else for an order whose pro-forma was converted', function (string $platform, int $total) {
+    config(['moloni.platform' => $platform]);
+    Moloni::fake();
+    $order = platformOrder();
+    $proforma = Moloni::proforma($order, 'quote-1');
+
+    $document = Moloni::convert($proforma, new PaymentData('transfer', now(), $order->total_cents));
+    platformPay($order, $total);
+
+    expect($proforma->expected_total_cents)->toBe($total)
+        ->and($document->expected_total_cents)->toBe($total)
+        ->and($order->refresh()->status)->toBe(OrderStatus::Paid)
+        ->and(InvoiceDocument::query()->count())->toBe(2);
+})->with('platforms');
+
+it('recovers the documents a lost sync missed', function (string $platform, int $total) {
+    config(['moloni.platform' => $platform]);
+    Moloni::fake();
+    [$paidFirst, $invoicedFirst, $payment] = platformWithoutSync(function () use ($total) {
+        platformPay($paidFirst = platformOrder(), $total);
+
+        return [$paidFirst, $invoicedFirst = platformOrder(BillingFlow::InvoiceFirst), platformPay($invoicedFirst, 500)];
+    });
+    expect(InvoiceDocument::query()->count())->toBe(0);
+
+    Artisan::call('commerce:recover');
+
+    expect(platformDocument($paidFirst, DocumentType::InvoiceReceipt)?->expected_total_cents)->toBe($total)
+        ->and(platformDocument($invoicedFirst, DocumentType::Invoice)?->expected_total_cents)->toBe($total)
+        ->and(platformDocument($payment, DocumentType::Receipt)?->expected_total_cents)->toBe(500);
+})->with('platforms');
+
+it('does not confirm an order Moloni ON could never invoice', function (Closure $spoil) {
+    $order = platformDraft();
+    $spoil($order);
+    config(['moloni.platform' => 'on']);
+
+    expect(fn () => $order->confirm())->toThrow(DocumentNotIssuable::class, 'too long for Moloni ON')
+        ->and($order->refresh()->status)->toBe(OrderStatus::Draft);
+
+    config(['moloni.platform' => 'classic']);
+    $order->confirm();
+
+    expect($order->status)->toBe(OrderStatus::PendingPayment);
+})->with([
+    'line name' => [fn (Order $order) => $order->addItem(['name' => str_repeat('x', 251), 'unit_net_price' => '1', 'tax_rate' => 23])],
+    'product reference' => [fn (Order $order) => $order->addItem(['name' => 'E', 'reference' => str_repeat('x', 51), 'unit_net_price' => '1', 'tax_rate' => 23])],
+    'customer reference' => [fn (Order $order) => $order->update(['customer_reference' => str_repeat('x', 251)])],
+]);
+
+it('confirms an order with an adopted invoice only for the total of that invoice', function (int $invoiced, bool $confirms) {
+    config(['moloni.platform' => 'on']);
+    Moloni::fake();
+    $order = platformDraft(BillingFlow::InvoiceFirst);
+    // Never sent, so its length does not matter.
+    $order->addItem(['name' => str_repeat('x', 251), 'unit_net_price' => '0', 'tax_rate' => 23]);
+    Moloni::adoptKnown(new KnownDocument(DocumentType::Invoice, 500, 1, 'LEGACY-1', 'FT/1', $invoiced, '509999999', now()), $order);
+
+    $confirms ? $order->confirm() : expect(fn () => $order->confirm())->toThrow(DocumentNotIssuable::class, '30.18');
+
+    expect($order->refresh()->status)->toBe($confirms ? OrderStatus::PendingPayment : OrderStatus::Draft);
+})->with(['the same' => [3018, true], 'a cent off' => [3017, false]]);
+
+it('confirms a draft of the other platform with every amount computed again', function () {
+    $order = platformDraft();
+    expect($order->total_cents)->toBe(3016);
+    config(['moloni.platform' => 'on']);
+
+    $order->confirm();
+
+    expect($order->total_cents)->toBe(3018)
+        ->and((int) $order->items()->sum('total_cents'))->toBe(3018);
+});
+
+it('neither charges nor invoices an order confirmed for the total of the other platform', function () {
+    Exceptions::fake();
+    Moloni::fake();
+    Eupago::fake();
+    $paidFirst = platformOrder();
+    $invoicedFirst = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
+    config(['moloni.platform' => 'on']);
+
+    foreach ([
+        fn () => Commerce::multibanco($paidFirst),
+        fn () => Commerce::mbway($invoicedFirst, '912345678', 100),
+        fn () => app(Billing::class)->sync($invoicedFirst, retryFailed: true),
+    ] as $act) {
+        expect($act)->toThrow(DocumentNotIssuable::class, 'has a total of 30.16, but its Moloni document has 30.18');
+    }
+
+    expect(PaymentAttempt::query()->count())->toBe(0)
+        ->and(OrderResource::documentMissing($invoicedFirst))->toBeTrue();
+
+    // Money already received is recorded; the document it cannot have is reported, once.
+    platformPay($paidFirst, 3016);
+    Exceptions::assertReportedCount(1);
+    Artisan::call('commerce:recover');
+    Artisan::call('commerce:recover');
+
+    expect($paidFirst->refresh()->status)->toBe(OrderStatus::Paid)
+        ->and(OrderResource::documentMissing($paidFirst))->toBeTrue()
+        ->and(InvoiceDocument::query()->count())->toBe(0);
+    // By the payment, and by recover once for each order.
+    Exceptions::assertReportedCount(3);
+});
+
+it('waits for a document lost on Moloni ON without failing it or issuing another', function () {
+    Exceptions::fake();
+    config(['moloni.platform' => 'on', 'moloni.queue_connection' => 'sync']);
+    MoloniSettings::fake([
+        'company_id' => 1,
+        'document_sets' => array_fill_keys(array_column(DocumentType::cases(), 'value'), 1),
+        'payment_methods' => ['transfer' => 1],
+        'maturity_dates' => [0 => 1],
+        'default_category_id' => null,
+        'default_unit_id' => null,
+        'default_product_id' => null,
+        'tax_overrides' => [],
+        'exemption_reasons' => [],
+        'vies_unavailable' => 'charge',
+        'fiscal_zone' => 'PT',
+    ], loadMissingValues: false);
+    app()->instance(Platform::class, $on = new LosingOnPlatform);
+    $order = platformOrder(BillingFlow::InvoiceFirst);
+    $payment = platformPay($order, 500);
+    $invoice = platformDocument($order, DocumentType::Invoice);
+    assert($invoice !== null);
+
+    $again = function () use ($order, $invoice) {
+        app(Billing::class)->sync($order, retryFailed: true);
+        Artisan::call('commerce:recover');
+        Moloni::reconcile($invoice);
+    };
+
+    $again();
+    travel(4)->minutes();
+    $again();
+
+    expect($invoice->refresh()->status)->toBe(DocumentStatus::Unknown)
+        ->and(OrderResource::documentMissing($order->refresh()))->toBeFalse()
+        ->and($on->inserts)->toBe(1)
+        ->and(InvoiceDocument::query()->count())->toBe(1);
+
+    // Past the 5 minutes, and past the 10 a job released on a sync queue keeps its unique lock.
+    travel(361)->seconds();
+    Moloni::reconcile($invoice);
+
+    // Sent once more, and the receipt that waited for it follows.
+    expect($invoice->refresh()->status)->toBe(DocumentStatus::Issued)
+        ->and($invoice->error_type)->toBeNull()
+        ->and($on->issued)->toBe([7002 => 3018, 7003 => 500])
+        ->and(platformDocument($payment, DocumentType::Receipt)?->status)->toBe(DocumentStatus::Issued);
+    Exceptions::assertNothingReported();
+});
+
+it('requests nothing in place of a lost document reissued and still unconfirmed', function (string $platform, int $total) {
+    config(['moloni.platform' => $platform]);
+    $moloni = Moloni::fake();
+    $order = platformOrder();
+    $moloni->failNext(FailureType::Unknown);
+    platformPay($order, $total);
+    $lost = platformDocument($order, DocumentType::InvoiceReceipt);
+    assert($lost !== null);
+    $moloni->failNext(FailureType::Unknown);
+    $reissued = Moloni::reissue($lost);
+
+    app(Billing::class)->sync($order, retryFailed: true);
+    Artisan::call('commerce:recover');
+
+    expect($reissued->refresh()->status)->toBe(DocumentStatus::Unknown)
+        ->and(OrderResource::documentMissing($order->refresh()))->toBeFalse()
+        ->and(InvoiceDocument::query()->count())->toBe(2);
+})->with('platforms');

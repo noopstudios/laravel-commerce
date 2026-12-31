@@ -7,6 +7,7 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Noop\Commerce\Billing;
 use Noop\Commerce\Commerce;
 use Noop\Commerce\Contracts\Payable;
 use Noop\Commerce\Enums\BillingFlow;
@@ -106,6 +107,7 @@ class EupagoBridge
 
     /**
      * The amount to request: the due by default, all of it in circuit A, at most all of it in circuit B.
+     * Refused when the document would not be issued for what the payable costs.
      */
     private function amount(Model&Payable $payable, ?int $amountCents): int
     {
@@ -133,6 +135,8 @@ class EupagoBridge
         if ($amountCents <= 0 || $amountCents > $dueCents) {
             throw new CommerceException("The amount of {$amountCents} cents for {$label} must be greater than zero and at most the {$dueCents} it owes.");
         }
+
+        app(Billing::class)->assertIssuable($payable);
 
         return $amountCents;
     }

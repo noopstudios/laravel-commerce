@@ -5,11 +5,13 @@ namespace Noop\Commerce\Console;
 use Closure;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
 use Noop\Commerce\Billing;
 use Noop\Commerce\Commerce;
 use Noop\Commerce\Contracts\Payable;
 use Noop\Commerce\Enums\OrderStatus;
 use Noop\Commerce\Enums\PaymentSource;
+use Noop\Commerce\Exceptions\DocumentNotIssuable;
 use Noop\Commerce\Models\PaymentAllocation;
 use Throwable;
 
@@ -30,8 +32,9 @@ class RecoverCommand extends Command
         $since = now()->subDay();
         $seen = [];
         $failed = 0;
+        $waiting = 0;
 
-        $sync = function (string $type, int|string $id, Closure $resolve) use ($billing, &$seen, &$failed) {
+        $sync = function (string $type, int|string $id, Closure $resolve) use ($billing, &$seen, &$failed, &$waiting) {
             if (isset($seen["{$type}:{$id}"])) {
                 return;
             }
@@ -44,6 +47,13 @@ class RecoverCommand extends Command
                 if ($payable instanceof Model && $payable instanceof Payable) {
                     $billing->sync($payable);
                 }
+            } catch (DocumentNotIssuable $e) {
+                // Asking again changes nothing until someone acts: reported once, not every run.
+                if (Cache::add("commerce-not-issuable:{$type}:{$id}", true, now()->addDays(2))) {
+                    report($e);
+                }
+
+                $waiting++;
             } catch (Throwable $e) {
                 // One payable must not stop the others. Only the first is reported: a request
                 // refused before any document exists would otherwise be reported every run.
@@ -74,6 +84,10 @@ class RecoverCommand extends Command
 
         if ($failed > 0) {
             $this->components->warn("{$failed} payables failed to sync; the first was reported.");
+        }
+
+        if ($waiting > 0) {
+            $this->components->warn("{$waiting} payables have a document that cannot be issued until someone acts; each is reported once.");
         }
 
         return self::SUCCESS;

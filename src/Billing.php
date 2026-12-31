@@ -3,25 +3,30 @@
 namespace Noop\Commerce;
 
 use Closure;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Noop\Commerce\Contracts\Payable;
 use Noop\Commerce\Enums\BillingFlow;
 use Noop\Commerce\Enums\OrderStatus;
 use Noop\Commerce\Enums\PaymentSource;
+use Noop\Commerce\Exceptions\DocumentNotIssuable;
 use Noop\Commerce\Models\Order;
 use Noop\Commerce\Models\Payment;
 use Noop\Commerce\Models\PaymentAllocation;
 use Noop\Moloni\Contracts\Invoiceable;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\PaymentData;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Events\DocumentIssued;
+use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Facades\Moloni;
 use Noop\Moloni\Models\InvoiceDocument;
 
 /**
  * Requests the Moloni documents a payable is missing. Paying never depends on invoicing: nothing
  * here runs inside a payment's transaction, and no exception from it reaches the payment's caller.
+ * Only asking for money is refused, by assertIssuable(), when its document could not be issued.
  * The automatic paths never request a failed document again; the panel does, with $retryFailed.
  */
 class Billing
@@ -58,6 +63,8 @@ class Billing
      * or invoice-receipt is requested from the payable's current data, a failed receipt is sent
      * again, and a receipt cancelled in Moloni is replaced by a new one. Without it, any receipt of
      * a payment, cancelled included, counts. Exceptions propagate.
+     *
+     * @throws DocumentNotIssuable When nothing more can be requested until someone acts.
      */
     public function sync(Model&Payable $payable, bool $retryFailed = false): void
     {
@@ -69,15 +76,51 @@ class Billing
 
         if ($payable->billingFlow() === BillingFlow::PayFirst) {
             $this->syncInvoiceReceipt($payable, $retryFailed);
+        } else {
+            if ($payable instanceof Order) {
+                $this->syncInvoice($payable, $retryFailed);
+            }
 
+            $this->syncReceipts($payable, $retryFailed);
+        }
+    }
+
+    /**
+     * Refuses a payable whose invoice or invoice-receipt could not be issued by the configured
+     * Moloni platform, or would be for another total: the platforms round VAT differently, so a
+     * total fixed under one may not be what the other invoices. One that has its document already
+     * must cost what that document says. Call it before asking anyone for money.
+     *
+     * @throws DocumentNotIssuable
+     */
+    public function assertIssuable(Model&Payable $payable): void
+    {
+        if (! $payable instanceof Invoiceable || $payable->totalCents() <= 0) {
             return;
         }
 
-        if ($payable instanceof Order) {
-            $this->syncInvoice($payable, $retryFailed);
+        $invoicedCents = $this->liveInvoice($payable->getMorphClass(), $payable->getKey())?->expected_total_cents;
+
+        if ($invoicedCents === null) {
+            $data = $payable->toInvoiceData();
+
+            try {
+                // The reference as Moloni::invoice() sends it.
+                app(Platform::class)->assertRequestable('#'.$payable->invoiceReference(), $data);
+            } catch (MoloniException $e) {
+                throw new DocumentNotIssuable(__(':payable cannot be invoiced: :reason', ['payable' => $payable->paymentLabel(), 'reason' => $e->getMessage()]), previous: $e);
+            }
+
+            $invoicedCents = $data->totalCents();
         }
 
-        $this->syncReceipts($payable, $retryFailed);
+        if ($invoicedCents !== $payable->totalCents()) {
+            throw new DocumentNotIssuable(__(':payable has a total of :total, but its Moloni document has :invoiced.', [
+                'payable' => $payable->paymentLabel(),
+                'total' => number_format($payable->totalCents() / 100, 2, '.', ''),
+                'invoiced' => number_format($invoicedCents / 100, 2, '.', ''),
+            ]));
+        }
     }
 
     /**
@@ -88,6 +131,8 @@ class Billing
         $confirmed = in_array($order->status, [OrderStatus::PendingPayment, OrderStatus::PartiallyPaid, OrderStatus::Paid], true);
 
         if ($confirmed && ! $this->hasInvoice($order, $retryFailed)) {
+            // Moloni invoices whatever the lines add up to now, without knowing the order's total.
+            $this->assertIssuable($order);
             Moloni::invoice($order, $order->payment_terms_days);
         }
     }
@@ -117,6 +162,7 @@ class Billing
             return;
         }
 
+        $this->assertIssuable($payable);
         $this->whileLocked($allocation->payment_id, function (Payment $payment) use ($payable, $allocation, $retryFailed) {
             if (! $this->hasInvoiceReceipt($payable, $allocation, $retryFailed)) {
                 Moloni::invoiceReceipt($payable, new PaymentData($payment->method->value, $payment->paid_at, $allocation->amount_cents));
@@ -147,17 +193,7 @@ class Billing
      */
     private function syncReceipts(Model&Payable $payable, bool $retryFailed): void
     {
-        $payments = Payment::query()
-            ->whereNull('voided_at')
-            // An imported payment's receipt is adopted, never requested.
-            ->where('source', '!=', PaymentSource::Import)
-            ->whereHas('allocations', fn ($allocation) => $allocation
-                ->where('payable_type', $payable->getMorphClass())
-                ->where('payable_id', $payable->getKey()))
-            ->orderBy('id')
-            ->get();
-
-        foreach ($payments as $payment) {
+        foreach ($this->paymentsToReceipt($payable) as $payment) {
             if ($this->hasReceipt($payment, $retryFailed) || ($invoices = $this->issuedInvoices($payment)) === null) {
                 continue;
             }
@@ -169,6 +205,22 @@ class Billing
                 }
             });
         }
+    }
+
+    /**
+     * @return Collection<int, Payment>
+     */
+    private function paymentsToReceipt(Model&Payable $payable): Collection
+    {
+        return Payment::query()
+            ->whereNull('voided_at')
+            // An imported payment's receipt is adopted, never requested.
+            ->where('source', '!=', PaymentSource::Import)
+            ->whereHas('allocations', fn ($allocation) => $allocation
+                ->where('payable_type', $payable->getMorphClass())
+                ->where('payable_id', $payable->getKey()))
+            ->orderBy('id')
+            ->get();
     }
 
     /**
@@ -199,13 +251,7 @@ class Billing
         $invoices = [];
 
         foreach ($payment->allocations()->orderBy('id')->get() as $allocation) {
-            // The payable's live invoice or invoice-receipt (the one that holds its active_key).
-            $invoice = InvoiceDocument::query()
-                ->whereIn('type', [DocumentType::Invoice, DocumentType::InvoiceReceipt])
-                ->whereIn('status', DocumentStatus::live())
-                ->where('invoiceable_type', $allocation->payable_type)
-                ->where('invoiceable_id', $allocation->payable_id)
-                ->first();
+            $invoice = $this->liveInvoice($allocation->payable_type, $allocation->payable_id);
 
             if ($invoice === null || $invoice->type !== DocumentType::Invoice || $invoice->status !== DocumentStatus::Issued) {
                 return null;
@@ -216,6 +262,19 @@ class Billing
         }
 
         return array_values($invoices);
+    }
+
+    /**
+     * The payable's live invoice or invoice-receipt (the one that holds its active_key).
+     */
+    private function liveInvoice(string $payableType, int|string $payableId): ?InvoiceDocument
+    {
+        return InvoiceDocument::query()
+            ->whereIn('type', [DocumentType::Invoice, DocumentType::InvoiceReceipt])
+            ->whereIn('status', DocumentStatus::live())
+            ->where('invoiceable_type', $payableType)
+            ->where('invoiceable_id', $payableId)
+            ->first();
     }
 
     /**
