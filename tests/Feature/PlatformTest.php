@@ -796,7 +796,8 @@ it('reports each different problem of a payable once', function () {
             // The message of what is thrown changes in every read.
             return match (self::$problem) {
                 1 => throw new RuntimeException('No room '.Str::random()),
-                2 => throw new RuntimeException('No guest '.Str::random()),
+                // As SQL failures, which are all thrown by the same line.
+                2, 3 => throw new RuntimeException('No guest '.Str::random(), self::$problem),
                 default => parent::toInvoiceData(),
             };
         }
@@ -804,7 +805,7 @@ it('reports each different problem of a payable once', function () {
     config(['commerce.models.order' => $order::class]);
     $stale = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
 
-    foreach ([1, 2, 0] as $reported => $problem) {
+    foreach ([1, 2, 3, 0] as $reported => $problem) {
         $order::$problem = $problem;
         // Without a problem of its own, the total of the other platform.
         config(['moloni.platform' => $problem === 0 ? 'on' : 'classic']);

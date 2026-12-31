@@ -49,9 +49,9 @@ class RecoverCommand extends Command
                 }
             } catch (DocumentNotIssuable $e) {
                 // Asking again changes nothing until someone acts: each problem is reported once, not
-                // every run. A hidden cause is told by where it was thrown: its message may vary.
+                // every run. A hidden cause is told by its code and where it was thrown: its message may vary.
                 $cause = $e->getPrevious();
-                $problem = md5($e->getMessage().($cause === null ? '' : $cause::class.$cause->getFile().$cause->getLine()));
+                $problem = md5($e->getMessage().($cause === null ? '' : $cause::class.$cause->getCode().$cause->getFile().$cause->getLine()));
 
                 // Without a cache, every run: throwing here would stop the others.
                 if (rescue(fn () => Cache::add("commerce-not-issuable:{$type}:{$id}:{$problem}", true, now()->addDays(2)), true, report: false)) {
