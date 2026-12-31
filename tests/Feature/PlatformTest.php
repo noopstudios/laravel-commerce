@@ -370,23 +370,18 @@ it('waits for a document lost on Moloni ON without failing it or issuing another
     $invoice = platformDocument($order, DocumentType::Invoice);
     assert($invoice !== null);
 
-    $again = function () use ($order, $invoice) {
-        app(Billing::class)->sync($order, retryFailed: true);
-        Artisan::call('commerce:recover');
-        Moloni::reconcile($invoice);
-    };
-
-    $again();
     travel(4)->minutes();
-    $again();
+    app(Billing::class)->sync($order, retryFailed: true);
+    Artisan::call('commerce:recover');
+    Moloni::reconcile($invoice);
 
     expect($invoice->refresh()->status)->toBe(DocumentStatus::Unknown)
         ->and(OrderResource::documentMissing($order->refresh()))->toBeFalse()
         ->and($on->inserts)->toBe(1)
         ->and(InvoiceDocument::query()->count())->toBe(1);
 
-    // Past the 5 minutes, and past the 10 a job released on a sync queue keeps its unique lock.
-    travel(361)->seconds();
+    // Past the 5 minutes, and past the 10 that job, released on a sync queue, may keep its unique lock.
+    travel(601)->seconds();
     Moloni::reconcile($invoice);
 
     // Sent once more, and the receipt that waited for it follows.

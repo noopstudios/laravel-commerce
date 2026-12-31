@@ -39,7 +39,7 @@ class ProformaAction extends Action
             ->modalDescription(__('A new pro-forma of this order is issued in Moloni.'))
             ->successNotificationTitle(__('A pro-forma was requested.'))
             ->action(fn (Order $record, array $data) => $this->callCommerce(function () use ($record, $data): void {
-                app(Billing::class)->assertIssuable($record);
+                app(Billing::class)->assertNewDocumentIssuable($record);
                 Moloni::proforma($record, (string) $data['idempotency_key']);
             }));
     }

@@ -108,21 +108,36 @@ class Billing
             return;
         }
 
-        $invoicedCents = $this->liveInvoice($payable->getMorphClass(), $payable->getKey())?->expected_total_cents;
+        $invoice = $this->liveInvoice($payable->getMorphClass(), $payable->getKey());
 
-        if ($invoicedCents === null) {
-            $data = $payable->toInvoiceData();
+        if ($invoice === null) {
+            $this->assertNewDocumentIssuable($payable);
+        } else {
+            self::assertSameTotal($payable, $invoice->expected_total_cents);
+        }
+    }
 
-            try {
-                // The reference as Moloni::invoice() sends it.
-                app(Platform::class)->assertRequestable('#'.$payable->invoiceReference(), $data);
-            } catch (MoloniException $e) {
-                throw new DocumentNotIssuable(__(':payable cannot be invoiced: :reason', ['payable' => $payable->paymentLabel(), 'reason' => $e->getMessage()]), previous: $e);
-            }
+    /**
+     * The same for a document that is always a new one (a pro-forma), whatever the payable has.
+     *
+     * @throws DocumentNotIssuable
+     */
+    public function assertNewDocumentIssuable(Model&Payable&Invoiceable $payable): void
+    {
+        $data = $payable->toInvoiceData();
 
-            $invoicedCents = $data->totalCents();
+        try {
+            // The reference as Moloni::invoice() sends it.
+            app(Platform::class)->assertRequestable('#'.$payable->invoiceReference(), $data);
+        } catch (MoloniException $e) {
+            throw new DocumentNotIssuable(__(':payable cannot be invoiced: :reason', ['payable' => $payable->paymentLabel(), 'reason' => $e->getMessage()]), previous: $e);
         }
 
+        self::assertSameTotal($payable, $data->totalCents());
+    }
+
+    private static function assertSameTotal(Payable $payable, int $invoicedCents): void
+    {
         if ($invoicedCents !== $payable->totalCents()) {
             throw new DocumentNotIssuable(__(':payable has a total of :total, but its Moloni document has :invoiced.', [
                 'payable' => $payable->paymentLabel(),

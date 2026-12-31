@@ -15,7 +15,7 @@ Precisa da versão do `laravel-moloni` que traz o Moloni ON, também na platafor
 ### Alterado
 
 - **Ao atualizar, também na plataforma clássica:**
-  - `Order::confirm()` chama `toInvoiceData()` e recusa uma encomenda com uma fatura adotada de outro total. Uma importação com diferenças de cêntimos passa a parar aqui, com as linhas ainda editáveis.
+  - `Order::confirm()` chama `toInvoiceData()` e recusa uma encomenda cujas linhas não somem o total do documento: o de uma fatura já adotada ou, numa subclasse, o do seu `toInvoiceData()`. Uma importação com diferenças de cêntimos passa a parar aqui, com as linhas ainda editáveis.
   - `Commerce::multibanco()`, `Commerce::mbway()` e a ação **Pró-forma** recusam um payable cujo total não é o do seu documento, ou o que o Moloni faturaria. Os pagamentos já recebidos registam-se sempre.
   - `Billing::sync()` recusa a fatura do circuito B de uma encomenda cujo total não é o que o Moloni faturaria, em vez de a emitir por outro valor.
 - `Order::confirm()` volta a calcular também os valores guardados em cada linha.

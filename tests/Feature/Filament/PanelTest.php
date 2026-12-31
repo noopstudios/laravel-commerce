@@ -495,6 +495,21 @@ it('gives the PDF of an order document on both Moloni platforms', function (stri
         : get($url)->assertRedirect(Moloni::pdfLink($invoice));
 })->with(['classic', 'on']);
 
+it('quotes no pro-forma for another total than the order, even once it is invoiced', function () {
+    grantCommerce('view', 'manage');
+    Moloni::fake();
+    $order = Order::factory()->create(['billing_flow' => BillingFlow::InvoiceFirst]);
+    // 0.01 on classic, 0.02 on Moloni ON.
+    $order->addItem(['name' => 'Screw', 'unit_net_price' => '0.014', 'tax_rate' => 23]);
+    $order->confirm();
+    config(['moloni.platform' => 'on']);
+
+    viewOrder($order)->callAction('proforma')
+        ->assertNotified("{$order->number} has a total of 0.01, but its Moloni document has 0.02.");
+
+    expect(InvoiceDocument::query()->pluck('type')->all())->toBe([DocumentType::Invoice]);
+});
+
 it('tells the operator what is missing on another Moloni platform', function () {
     grantCommerce('view', 'manage');
     Moloni::fake();
