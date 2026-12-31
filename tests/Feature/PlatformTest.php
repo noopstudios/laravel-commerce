@@ -31,6 +31,7 @@ use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Enums\FailureType;
 use Noop\Moloni\Facades\Moloni;
+use Noop\Moloni\Jobs\IssueDocument;
 use Noop\Moloni\Models\InvoiceDocument;
 use Noop\Moloni\Settings\MoloniSettings;
 
@@ -90,13 +91,37 @@ function platformCount(DocumentType $type): int
     return InvoiceDocument::query()->where('type', $type)->count();
 }
 
-/** Adopts a document as Moloni::adopt() leaves it, without reading it from Moloni. */
-function platformAdopt(Order $order, DocumentType $type, int $cents): InvoiceDocument
+/** Adopts a document as Moloni::adopt() leaves it, without reading it from Moloni, which showed $reconciled cents of it settled. */
+function platformAdopt(Order $order, DocumentType $type, int $cents, int $reconciled = 0): InvoiceDocument
 {
     $document = Moloni::adoptKnown(new KnownDocument($type, 500, 1, 'BY-HAND', 'X/1', $cents, '509999999', now()), $order);
-    $document->update(['customer_id' => 1, 'payload' => ['adopted' => ['source' => 'moloni', 'creditable' => false]]]);
+    $document->update(['customer_id' => 1, 'payload' => ['adopted' => ['source' => 'moloni', 'creditable' => false, 'reconciled_cents' => $reconciled]]]);
 
     return $document;
+}
+
+/** Adopts a receipt or credit note taking $cents off the invoice. */
+function platformAdoptOn(InvoiceDocument $invoice, DocumentType $type, int $id, int $cents, Order|Payment $owner): InvoiceDocument
+{
+    $payload = $invoice->payload;
+    // A known document only settles or credits known ones.
+    $invoice->update(['payload' => ['adopted' => ['source' => 'known']]]);
+    $document = Moloni::adoptKnown(new KnownDocument($type, $id, 1, "BY-HAND-{$id}", "X/{$id}", $cents, '509999999', now(), [[$invoice, $cents]]), $owner);
+    $invoice->update(['payload' => $payload]);
+
+    return $document;
+}
+
+/** The order can be charged up to this amount, and not a cent more. */
+function expectChargeableUpTo(Order $order, int $cents, string $refusal): void
+{
+    $billing = app(Billing::class);
+
+    if ($cents > 0) {
+        $billing->assertChargeable($order, $cents);
+    }
+
+    expect(fn () => $billing->assertChargeable($order, $cents + 1))->toThrow(DocumentNotIssuable::class, $refusal);
 }
 
 /** Runs $during as if the process died before its after-commit sync. */
@@ -509,6 +534,120 @@ it('does not charge an order again when its adopted document is an invoice-recei
     expect(fn () => Commerce::multibanco($order))->toThrow(DocumentNotIssuable::class, '0.00')
         ->and(PaymentAttempt::query()->count())->toBe(0);
 });
+
+it('counts a payment once against its adopted invoice, with or without its receipt', function () {
+    Exceptions::fake();
+    $moloni = Moloni::fake();
+    Eupago::fake();
+    $order = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
+    platformAdopt($order, DocumentType::Invoice, 3015);
+    $moloni->failNext(FailureType::Validation);
+    $payment = platformPay($order, 1000);
+
+    expect(platformDocument($payment, DocumentType::Receipt)?->status)->toBe(DocumentStatus::Failed)
+        ->and(fn () => Commerce::multibanco($order))->toThrow(DocumentNotIssuable::class, 'only has 20.15 left');
+    expectChargeableUpTo($order, 2015, 'only has 20.15 left');
+
+    app(Billing::class)->sync($order, retryFailed: true);
+
+    expect(platformDocument($payment, DocumentType::Receipt)?->status)->toBe(DocumentStatus::Issued);
+    expectChargeableUpTo($order, 2015, 'only has 20.15 left');
+
+    // One recorded without a receipt yet, then voided.
+    $other = platformWithoutSync(fn () => platformPay($order, 500));
+    expectChargeableUpTo($order, 1515, 'only has 15.15 left');
+    Commerce::voidPayment($other, 'Wrong');
+    expectChargeableUpTo($order, 2015, 'only has 20.15 left');
+});
+
+it('takes the credit notes of an adopted invoice off what can be charged', function () {
+    Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
+    $invoice = platformAdopt($order, DocumentType::Invoice, 3015);
+    platformAdoptOn($invoice, DocumentType::CreditNote, 501, 1000, $order);
+    platformWithoutSync(fn () => platformPay($order, 500));
+
+    expectChargeableUpTo($order, 1515, 'only has 15.15 left');
+});
+
+it('does not charge again what Moloni showed settled on an adopted invoice', function () {
+    Moloni::fake();
+    Eupago::fake();
+    $order = platformWithoutSync(fn () => platformOrder());
+    platformAdopt($order, DocumentType::Invoice, 3016, reconciled: 3016);
+
+    expect(fn () => Commerce::multibanco($order))->toThrow(DocumentNotIssuable::class, 'Moloni shows 30.16 settled on X/1 that is not recorded here')
+        ->and(PaymentAttempt::query()->count())->toBe(0);
+});
+
+it('keeps what Moloni showed settled apart from what is paid later, until it is imported', function () {
+    Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
+    $invoice = platformAdopt($order, DocumentType::Invoice, 3016, reconciled: 1000);
+    expectChargeableUpTo($order, 2016, 'Moloni shows 10.00 settled');
+
+    // Its receipt hides the gap in adoptionGapCents(), not the debt.
+    platformPay($order, 1000);
+    expect($invoice->adoptionGapCents())->toBe(0);
+    expectChargeableUpTo($order, 1016, 'Moloni shows 10.00 settled');
+
+    // The imported payment is that settlement, before and after its receipt is adopted.
+    $payment = Commerce::importPayment([[$order, 1000]], PaymentMethod::Transfer, now(), 'old-1');
+    expectChargeableUpTo($order, 1016, 'only has 10.16 left');
+    $receipt = platformAdoptOn($invoice, DocumentType::Receipt, 502, 1000, $payment);
+    expectChargeableUpTo($order, 1016, 'only has 10.16 left');
+
+    // Undone in Moloni and here, it is owed again.
+    $receipt->update(['status' => DocumentStatus::Voided]);
+    Commerce::voidPayment($payment, 'Returned');
+    expectChargeableUpTo($order, 2016, 'only has 20.16 left');
+});
+
+it('does not charge an order whose document Moloni issued for another total, until it is replaced', function (BillingFlow $flow) {
+    Exceptions::fake();
+    Moloni::fake();
+    Eupago::fake();
+    $order = platformOrder($flow);
+    $invoice = $flow === BillingFlow::InvoiceFirst ? platformDocument($order, DocumentType::Invoice) : Moloni::invoice($order);
+    assert($invoice !== null);
+    $invoice->update(['error_type' => IssueDocument::TOTAL_MISMATCH, 'error_message' => 'Moloni computed a total of 30.15 instead of 30.16.']);
+
+    expect(fn () => Commerce::multibanco($order))->toThrow(DocumentNotIssuable::class, "Moloni issued {$invoice->document_number} for another total")
+        ->and(PaymentAttempt::query()->count())->toBe(0);
+
+    Moloni::cancel($invoice, 'Another total');
+    app(Billing::class)->sync($order, retryFailed: true);
+
+    expect(Commerce::multibanco($order)->getAttribute('amount_cents'))->toBe(3016);
+})->with(BillingFlow::cases());
+
+it('records what is paid for an order whose document Moloni issued for another total', function () {
+    Moloni::fake();
+    $eupago = Eupago::fake();
+    $order = platformOrder(BillingFlow::InvoiceFirst);
+    $attempt = Commerce::multibanco($order, 1000);
+    assert($attempt instanceof PaymentAttempt);
+    platformDocument($order, DocumentType::Invoice)?->update(['error_type' => IssueDocument::TOTAL_MISMATCH]);
+
+    $eupago->pay($attempt);
+    platformPay($order->refresh(), 2016);
+
+    expect($order->refresh()->status)->toBe(OrderStatus::Paid)
+        ->and(Payment::query()->where('needs_review', true)->count())->toBe(0);
+});
+
+it('charges an order whose pro-forma was converted only when it became an invoice', function (?FailureType $failure) {
+    $moloni = Moloni::fake();
+    Eupago::fake();
+    [$settled, $owing] = [platformOrder(), platformOrder()];
+    $quote = Moloni::proforma($settled, 'quote-1');
+    $failure === null ?: $moloni->failNext($failure);
+    Moloni::convert($quote, new PaymentData('transfer', now(), 3016));
+    Moloni::convert(Moloni::proforma($owing, 'quote-2'));
+
+    expect(fn () => Commerce::multibanco($settled))->toThrow(DocumentNotIssuable::class, 'only has 0.00 left')
+        ->and(Commerce::multibanco($owing)->getAttribute('amount_cents'))->toBe(3016);
+})->with(['issued' => [null], 'unconfirmed' => [FailureType::Unknown]]);
 
 it('recovers the other payables when the cache fails', function () {
     Exceptions::fake();

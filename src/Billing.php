@@ -24,7 +24,9 @@ use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Events\DocumentIssued;
 use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Facades\Moloni;
+use Noop\Moloni\Jobs\IssueDocument;
 use Noop\Moloni\Models\InvoiceDocument;
+use Noop\Moloni\Models\InvoiceDocumentLink;
 use Throwable;
 
 /**
@@ -121,9 +123,10 @@ class Billing
     }
 
     /**
-     * assertIssuable() before asking for this amount. An adopted invoice was issued outside the
-     * package and may be a cent off the payable's total: up to what it still owes can be asked for,
-     * since that is what receipts can settle. An adopted invoice-receipt owes nothing.
+     * assertIssuable() before asking for this amount, which must also fit what the live document
+     * still owes: an adopted invoice may be a cent off the payable's total, or have been settled in
+     * part before the package, and an invoice-receipt, whatever its origin, was already paid. A
+     * document Moloni issued for another total than expected is refused until someone replaces it.
      *
      * @throws DocumentNotIssuable
      */
@@ -131,19 +134,66 @@ class Billing
     {
         $invoice = $this->liveInvoice($payable->getMorphClass(), $payable->getKey());
 
+        if ($invoice?->error_type === IssueDocument::TOTAL_MISMATCH) {
+            throw new DocumentNotIssuable(__(':payable cannot be charged: Moloni issued :document for another total than expected. Check it in Moloni, then cancel or reissue it.', [
+                'payable' => $payable->paymentLabel(),
+                'document' => $invoice->document_number ?? $invoice->reference,
+            ]));
+        }
+
         if (! isset($invoice->payload['adopted'])) {
             $this->assertIssuable($payable);
+        }
 
+        if ($invoice !== null) {
+            $this->assertOwed($payable, $invoice, $amountCents);
+        }
+    }
+
+    /**
+     * Refuses an amount above what the invoice owes once every payment made has its receipt.
+     * Payments without one linked to it are taken off here, the others already are. So is what
+     * Moloni showed settled when it was adopted and no adopted document accounts for, cancelled
+     * ones included; an imported payment waiting for its receipt is part of that. It is not
+     * adoptionGapCents(), which the receipts issued since make smaller.
+     */
+    private function assertOwed(Model&Payable $payable, InvoiceDocument $invoice, int $amountCents): void
+    {
+        $settling = $invoice->settledBy()->with('document')->get()->filter(fn (InvoiceDocumentLink $link) => $link->document?->type->settlesDebt() === true);
+        $adoptedCents = (int) $settling->filter(fn (InvoiceDocumentLink $link) => isset($link->document?->payload['adopted']))->sum('amount_cents');
+        $receipted = $settling->pluck('document')
+            ->filter(fn (?InvoiceDocument $document) => $document !== null && $document->status->isLive() && $document->invoiceable_type === (new Payment)->getMorphClass())
+            ->pluck('invoiceable_id');
+
+        $waiting = PaymentAllocation::query()
+            ->where('payable_type', $payable->getMorphClass())
+            ->where('payable_id', $payable->getKey())
+            ->whereNotIn('payment_id', $receipted)
+            ->whereHas('payment', fn ($payment) => $payment->whereNull('voided_at'))
+            ->with('payment')
+            ->get();
+
+        $importedCents = (int) $waiting->filter(fn (PaymentAllocation $allocation) => $allocation->payment?->source === PaymentSource::Import)->sum('amount_cents');
+        $unrecordedCents = max(0, ($invoice->payload['adopted']['reconciled_cents'] ?? 0) - $adoptedCents - $importedCents);
+        $owedCents = max(0, $invoice->outstandingCents() - (int) $waiting->sum('amount_cents') - $unrecordedCents);
+
+        if ($amountCents <= $owedCents) {
             return;
         }
 
-        if ($amountCents > ($owedCents = $invoice->outstandingCents())) {
-            throw new DocumentNotIssuable(__(':payable cannot be charged :amount: its Moloni document only has :owed left to pay.', [
-                'payable' => $payable->paymentLabel(),
-                'amount' => number_format($amountCents / 100, 2, '.', ''),
-                'owed' => number_format($owedCents / 100, 2, '.', ''),
-            ]));
-        }
+        $values = [
+            'payable' => $payable->paymentLabel(),
+            'amount' => number_format($amountCents / 100, 2, '.', ''),
+            'owed' => number_format($owedCents / 100, 2, '.', ''),
+        ];
+
+        throw new DocumentNotIssuable($unrecordedCents > 0 && $invoice->type === DocumentType::Invoice
+            ? __(':payable cannot be charged :amount, only :owed: Moloni shows :settled settled on :document that is not recorded here. Import that payment and adopt its receipt, or adopt the credit note.', [
+                ...$values,
+                'settled' => number_format($unrecordedCents / 100, 2, '.', ''),
+                'document' => $invoice->document_number ?? $invoice->reference,
+            ])
+            : __(':payable cannot be charged :amount: its Moloni document only has :owed left to pay.', $values));
     }
 
     /**
