@@ -18,6 +18,7 @@ use Noop\Commerce\Enums\OrderStatus;
 use Noop\Commerce\Enums\PaymentMethod;
 use Noop\Commerce\Filament\Actions\Concerns\CallsCommerce;
 use Noop\Commerce\Models\Order;
+use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Models\InvoiceDocument;
@@ -126,6 +127,7 @@ class RecordPaymentAction extends Action
 
         $issued = fn () => InvoiceDocument::query()
             ->where('type', DocumentType::Invoice)
+            ->where('platform', app(Platform::class)->key())
             ->where('status', DocumentStatus::Issued)
             ->where('invoiceable_type', $order->getMorphClass());
 

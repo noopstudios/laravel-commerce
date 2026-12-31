@@ -587,7 +587,8 @@ class Commerce
     }
 
     /**
-     * One receipt will settle every invoice: each issued, all of the same Moloni customer, never a final consumer.
+     * One receipt will settle every invoice: each issued on the configured Moloni platform, all of
+     * the same Moloni customer (its ids mean nothing on another platform), never a final consumer.
      *
      * @param  list<Model&Payable>  $payables  Locked.
      */
@@ -601,6 +602,10 @@ class Commerce
 
             if ($invoice === null || $invoice->type !== DocumentType::Invoice || $invoice->status !== DocumentStatus::Issued) {
                 throw new CommerceException("{$label} has no issued invoice to settle.");
+            }
+
+            if (! Billing::onPlatform($invoice)) {
+                throw new CommerceException("{$label} was invoiced on another Moloni platform and cannot share a receipt.");
             }
 
             if ($invoice->customer_vat === null) {

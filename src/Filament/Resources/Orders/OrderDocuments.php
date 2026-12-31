@@ -14,6 +14,7 @@ use Filament\Tables\Table;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\On;
 use Livewire\Component;
+use Noop\Commerce\Billing;
 use Noop\Commerce\Models\Order;
 use Noop\Commerce\Models\Payment;
 use Noop\Moloni\Enums\DocumentStatus;
@@ -66,7 +67,8 @@ class OrderDocuments extends Component implements HasActions, HasSchemas, HasTab
             ->emptyStateHeading(__('No documents yet.'))
             ->columns([
                 TextColumn::make('type')->label(__('Type'))
-                    ->formatStateUsing(fn (DocumentType $state): string => $state->getLabel()),
+                    ->formatStateUsing(fn (DocumentType $state): string => $state->getLabel())
+                    ->description(fn (InvoiceDocument $record): string => Billing::onPlatform($record) ? '' : __('Another Moloni platform')),
                 TextColumn::make('document_number')->label(__('Number'))->placeholder('-'),
                 TextColumn::make('status')->label(__('Status'))->badge()
                     ->formatStateUsing(fn (DocumentStatus $state): string => $state->getLabel())

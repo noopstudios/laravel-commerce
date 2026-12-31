@@ -177,6 +177,8 @@ class Order extends Model implements Invoiceable, Payable
 
     /**
      * Close the draft: pending payment, or paid at once when there is nothing to pay.
+     *
+     * @throws CommerceException Also when the configured Moloni platform could not issue its document, or would for another total (DocumentNotIssuable).
      */
     public function confirm(): void
     {
@@ -191,7 +193,16 @@ class Order extends Model implements Invoiceable, Payable
                 throw new CommerceException("Order {$order->number} has no lines.");
             }
 
+            // Lines saved under another Moloni platform may be a cent off.
+            $order->items()->get()->each(function (OrderItem $item) {
+                $item->computeAmounts();
+
+                if ($item->isDirty()) {
+                    $item->save();
+                }
+            });
             $order->forceFill($order->sumLines());
+            app(Billing::class)->assertIssuable($order);
 
             if ($order->total_cents === 0) {
                 $order->forceFill(['status' => OrderStatus::Paid, 'paid_at' => now()])->save();

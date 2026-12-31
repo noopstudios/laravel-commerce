@@ -6,6 +6,7 @@ use Filament\Actions\Action;
 use Filament\Forms\Components\Hidden;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Support\Str;
+use Noop\Commerce\Billing;
 use Noop\Commerce\Enums\OrderStatus;
 use Noop\Commerce\Filament\Actions\Concerns\CallsCommerce;
 use Noop\Commerce\Models\Order;
@@ -37,6 +38,11 @@ class ProformaAction extends Action
             ->schema([Hidden::make('idempotency_key')->default(fn (): string => (string) Str::ulid())->required()])
             ->modalDescription(__('A new pro-forma of this order is issued in Moloni.'))
             ->successNotificationTitle(__('A pro-forma was requested.'))
-            ->action(fn (Order $record, array $data) => $this->callCommerce(fn () => Moloni::proforma($record, (string) $data['idempotency_key'])));
+            ->action(fn (Order $record, array $data) => $this->callCommerce(function () use ($record, $data): void {
+                app(Billing::class)->assertNewDocumentIssuable($record);
+                $document = Moloni::proforma($record, (string) $data['idempotency_key']);
+                // Moloni read toInvoiceData() again. The document stays, whatever its total.
+                Billing::assertSameTotal($record, $document->expected_total_cents);
+            }));
     }
 }
