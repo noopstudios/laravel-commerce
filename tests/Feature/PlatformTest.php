@@ -499,6 +499,16 @@ it('charges the whole order when its adopted invoice is a cent more', function (
     expect(Commerce::multibanco($order)->getAttribute('amount_cents'))->toBe(3016);
 });
 
+it('does not charge an order again when its adopted document is an invoice-receipt', function () {
+    Moloni::fake();
+    Eupago::fake();
+    $order = platformWithoutSync(fn () => platformOrder());
+    platformAdopt($order, DocumentType::InvoiceReceipt, 3016);
+
+    expect(fn () => Commerce::multibanco($order))->toThrow(DocumentNotIssuable::class, '0.00')
+        ->and(PaymentAttempt::query()->count())->toBe(0);
+});
+
 it('recovers the other payables when the cache fails', function () {
     Exceptions::fake();
     Moloni::fake();

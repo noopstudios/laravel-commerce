@@ -325,7 +325,7 @@ $attempt = Commerce::mbway($order, '912345678');
 Devolvem a tentativa do `laravel-eupago` (`PaymentAttempt`, com `entity`, `reference`, `amount_cents`, `expires_at`). Regras:
 
 - Exigem o `laravel-eupago` instalado, a encomenda em `EUR` e a aceitar pagamentos (`pending_payment` ou `partially_paid`).
-- O total da encomenda tem de ser o do documento emitido ou por emitir, e o documento tem de poder ser emitido; senão lança `DocumentNotIssuable` e nada se pede ao EuPago. Com um documento adotado, que pode ter cêntimos de diferença, o que conta é o que ele ainda deve: pede-se até esse valor (no circuito B, passa-o em `$amountCents`), e uma fatura-recibo adotada não deve nada.
+- O total da encomenda tem de ser o do documento emitido ou por emitir, e o documento tem de poder ser emitido; senão lança `DocumentNotIssuable` e nada se pede ao EuPago. Com um documento adotado, que pode ter cêntimos de diferença, o que conta é o que ele ainda deve: pede-se até esse valor (no circuito B, passa-o em `$amountCents`; no A, que só aceita a dívida exata, uma fatura adotada abaixo do total não se cobra pelo EuPago), e uma fatura-recibo adotada não deve nada.
 - Sem valor, pede-se a dívida. No circuito A só se aceita a dívida exata; no B, mais de zero e até à dívida.
 - O `$expiresOn` (opcional) é uma data: a referência vale até ao fim desse dia em Lisboa (hora e fuso ignorados; um dia passado é recusado). Com `null` vale o `multibanco_days` do EuPago. Uma referência pendente ainda válida e do mesmo valor volta sem mudar: lê o `expires_at` da tentativa devolvida.
 - **Nunca dentro de uma transação de base de dados** (o `laravel-eupago` recusa).
