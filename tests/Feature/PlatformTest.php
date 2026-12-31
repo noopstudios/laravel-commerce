@@ -3,11 +3,13 @@
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Noop\Commerce\Billing;
 use Noop\Commerce\Enums\BillingFlow;
 use Noop\Commerce\Enums\OrderStatus;
 use Noop\Commerce\Enums\PaymentMethod;
+use Noop\Commerce\Events\PayableSettled;
 use Noop\Commerce\Exceptions\CommerceException;
 use Noop\Commerce\Exceptions\DocumentNotIssuable;
 use Noop\Commerce\Facades\Commerce;
@@ -648,6 +650,22 @@ it('charges an order whose pro-forma was converted only when it became an invoic
     expect(fn () => Commerce::multibanco($settled))->toThrow(DocumentNotIssuable::class, 'only has 0.00 left')
         ->and(Commerce::multibanco($owing)->getAttribute('amount_cents'))->toBe(3016);
 })->with(['issued' => [null], 'unconfirmed' => [FailureType::Unknown]]);
+
+it('does not confirm a free order whose adopted document has a total', function (DocumentType $type) {
+    Event::fake([PayableSettled::class]);
+    Moloni::fake();
+    [$invoiced, $free] = [Order::factory()->create(), Order::factory()->create()];
+    $invoiced->addItem(['name' => 'Gift', 'unit_net_price' => '0', 'tax_rate' => 23]);
+    $free->addItem(['name' => 'Gift', 'unit_net_price' => '0', 'tax_rate' => 23]);
+    platformAdopt($invoiced, $type, 3016);
+
+    expect(fn () => $invoiced->confirm())->toThrow(DocumentNotIssuable::class, 'has a total of 0.00, but its Moloni document has 30.16')
+        ->and($invoiced->refresh()->status)->toBe(OrderStatus::Draft);
+    Event::assertNotDispatched(PayableSettled::class);
+
+    $free->confirm();
+    expect($free->status)->toBe(OrderStatus::Paid);
+})->with([DocumentType::Invoice, DocumentType::InvoiceReceipt]);
 
 it('recovers the other payables when the cache fails', function () {
     Exceptions::fake();

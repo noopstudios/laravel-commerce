@@ -103,22 +103,23 @@ class Billing
      * Refuses a payable whose invoice or invoice-receipt could not be issued by the configured
      * Moloni platform, or would be for another total: the platforms round VAT differently, so a
      * total fixed under one may not be what the other invoices. One that has its document already
-     * must cost what that document says. Call it before asking anyone for money.
+     * must cost what that document says; a free one without a document needs none. Call it before
+     * asking anyone for money.
      *
      * @throws DocumentNotIssuable
      */
     public function assertIssuable(Model&Payable $payable): void
     {
-        if (! $payable instanceof Invoiceable || $payable->totalCents() <= 0) {
+        if (! $payable instanceof Invoiceable) {
             return;
         }
 
         $invoice = $this->liveInvoice($payable->getMorphClass(), $payable->getKey());
 
-        if ($invoice === null) {
-            $this->assertNewDocumentIssuable($payable);
-        } else {
+        if ($invoice !== null) {
             self::assertSameTotal($payable, $invoice->expected_total_cents);
+        } elseif ($payable->totalCents() > 0) {
+            $this->assertNewDocumentIssuable($payable);
         }
     }
 
