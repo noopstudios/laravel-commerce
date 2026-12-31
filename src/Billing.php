@@ -84,10 +84,10 @@ class Billing
             return;
         }
 
-        if ($payable->billingFlow() === BillingFlow::PayFirst) {
+        if ($this->settlesWithInvoiceReceipt($payable)) {
             $this->syncInvoiceReceipt($payable, $retryFailed);
         } else {
-            if ($payable instanceof Order) {
+            if ($payable instanceof Order && $payable->billingFlow() === BillingFlow::InvoiceFirst) {
                 $this->syncInvoice($payable, $retryFailed);
             }
 
@@ -241,7 +241,7 @@ class Billing
             return $invoice;
         }
 
-        if ($payable->billingFlow() === BillingFlow::PayFirst) {
+        if ($this->settlesWithInvoiceReceipt($payable)) {
             return null;
         }
 
@@ -286,6 +286,16 @@ class Billing
     public static function onPlatform(InvoiceDocument $document): bool
     {
         return $document->recordedPlatform() === app(Platform::class)->key();
+    }
+
+    /**
+     * Circuit A, unless the payable already has an ordinary invoice (adopted, or converted from a
+     * pro-forma): what pays that one gets a receipt, as in circuit B.
+     */
+    private function settlesWithInvoiceReceipt(Model&Payable $payable): bool
+    {
+        return $payable->billingFlow() === BillingFlow::PayFirst
+            && $this->liveInvoice($payable->getMorphClass(), $payable->getKey())?->type !== DocumentType::Invoice;
     }
 
     /**
@@ -362,7 +372,7 @@ class Billing
     }
 
     /**
-     * Circuit B: each payment to the payable gets one receipt, once every invoice it pays is issued.
+     * Each payment to an invoiced payable gets one receipt, once every invoice it pays is issued.
      */
     private function syncReceipts(Model&Payable $payable, bool $retryFailed): void
     {

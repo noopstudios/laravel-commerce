@@ -667,6 +667,75 @@ it('does not confirm a free order whose adopted document has a total', function 
     expect($free->status)->toBe(OrderStatus::Paid);
 })->with([DocumentType::Invoice, DocumentType::InvoiceReceipt]);
 
+it('settles with a receipt the invoice a circuit A order already has', function (Closure $invoice) {
+    Exceptions::fake();
+    $moloni = Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder());
+    $invoice = $invoice($order);
+    expect(OrderResource::documentMissing($order))->toBeFalse();
+
+    $moloni->failNext(FailureType::Validation);
+    $payment = platformPay($order, 3016);
+
+    expect($order->refresh()->status)->toBe(OrderStatus::Paid)
+        ->and(platformDocument($payment, DocumentType::Receipt)?->status)->toBe(DocumentStatus::Failed)
+        ->and(OrderResource::documentMissing($order))->toBeTrue();
+
+    app(Billing::class)->sync($order, retryFailed: true);
+    app(Billing::class)->sync($order, retryFailed: true);
+    Artisan::call('commerce:recover');
+
+    expect(platformDocument($payment, DocumentType::Receipt)?->status)->toBe(DocumentStatus::Issued)
+        ->and($invoice->outstandingCents())->toBe(0)
+        ->and(OrderResource::documentMissing($order))->toBeFalse()
+        ->and(platformCount(DocumentType::Receipt))->toBe(1)
+        ->and(platformCount(DocumentType::InvoiceReceipt))->toBe(0);
+    Exceptions::assertNothingReported();
+})->with([
+    'adopted' => [fn (Order $order) => platformAdopt($order, DocumentType::Invoice, 3016)],
+    'converted' => [fn (Order $order) => Moloni::convert(Moloni::proforma($order, 'quote-1'))],
+]);
+
+it('settles the invoice of a circuit A order paid while that invoice was unconfirmed', function () {
+    $moloni = Moloni::fake();
+    $order = platformOrder();
+    $moloni->failNext(FailureType::Unknown);
+    $invoice = Moloni::invoice($order);
+    $payment = platformPay($order, 3016);
+    expect(InvoiceDocument::query()->count())->toBe(1);
+
+    Moloni::reconcile($invoice);
+
+    expect(platformDocument($payment, DocumentType::Receipt)?->status)->toBe(DocumentStatus::Issued);
+});
+
+it('requests no receipt for the imported payment of a circuit A order', function () {
+    Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder());
+    platformAdopt($order, DocumentType::Invoice, 3016, reconciled: 3016);
+    Commerce::importPayment([[$order, 3016]], PaymentMethod::Transfer, now(), 'old-1');
+
+    app(Billing::class)->sync($order, retryFailed: true);
+
+    expect(platformCount(DocumentType::Receipt))->toBe(0)
+        ->and(OrderResource::documentMissing($order->refresh()))->toBeFalse();
+});
+
+it('says when the receipt of a circuit A order can only be issued on the other platform', function () {
+    Exceptions::fake();
+    Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder());
+    platformAdopt($order, DocumentType::Invoice, 3016);
+    config(['moloni.platform' => 'on']);
+
+    platformPay($order, 3016);
+
+    Exceptions::assertReported(DocumentNotIssuable::class);
+    expect(OrderResource::documentMissing($order->refresh()))->toBeTrue()
+        ->and(fn () => app(Billing::class)->sync($order, retryFailed: true))->toThrow(DocumentNotIssuable::class, 'another Moloni platform')
+        ->and(platformCount(DocumentType::Receipt))->toBe(0);
+});
+
 it('recovers the other payables when the cache fails', function () {
     Exceptions::fake();
     Moloni::fake();

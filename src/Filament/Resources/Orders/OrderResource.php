@@ -13,6 +13,7 @@ use Noop\Commerce\Billing;
 use Noop\Commerce\Commerce;
 use Noop\Commerce\Enums\BillingFlow;
 use Noop\Commerce\Enums\OrderStatus;
+use Noop\Commerce\Enums\PaymentSource;
 use Noop\Commerce\Filament\Resources\Orders\Pages\ListOrders;
 use Noop\Commerce\Filament\Resources\Orders\Pages\ViewOrder;
 use Noop\Commerce\Filament\Resources\Orders\Schemas\OrderInfolist;
@@ -116,12 +117,9 @@ class OrderResource extends Resource
             return true;
         }
 
-        if ($order->billing_flow === BillingFlow::PayFirst) {
-            return $order->status === OrderStatus::Paid
-                && ! $live([DocumentType::Invoice, DocumentType::InvoiceReceipt], $order->getMorphClass(), $order->getKey())->exists();
-        }
+        $payFirst = $order->billing_flow === BillingFlow::PayFirst;
 
-        if (! in_array($order->status, [OrderStatus::PendingPayment, OrderStatus::PartiallyPaid, OrderStatus::Paid], true)) {
+        if (! in_array($order->status, $payFirst ? [OrderStatus::Paid] : [OrderStatus::PendingPayment, OrderStatus::PartiallyPaid, OrderStatus::Paid], true)) {
             return false;
         }
 
@@ -131,7 +129,13 @@ class OrderResource extends Resource
             return true;
         }
 
+        if ($payFirst && $invoice->type === DocumentType::InvoiceReceipt) {
+            return false;
+        }
+
         return $invoice->status === DocumentStatus::Issued && self::payments($order)
+            // In circuit A an imported payment is not waited for: no receipt is requested for it.
+            ->reject(fn (Payment $payment) => $payFirst && $payment->source === PaymentSource::Import)
             ->filter(fn (Payment $payment) => $payment->voided_at === null && $payment->allocations->contains(
                 fn (PaymentAllocation $allocation) => $allocation->payable_type === $order->getMorphClass() && $allocation->payable_id == $order->getKey(),
             ))
