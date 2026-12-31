@@ -3,6 +3,7 @@
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Noop\Commerce\Billing;
@@ -734,6 +735,28 @@ it('says when the receipt of a circuit A order can only be issued on the other p
     expect(OrderResource::documentMissing($order->refresh()))->toBeTrue()
         ->and(fn () => app(Billing::class)->sync($order, retryFailed: true))->toThrow(DocumentNotIssuable::class, 'another Moloni platform')
         ->and(platformCount(DocumentType::Receipt))->toBe(0);
+});
+
+it('lets a database concurrency error through, so the transaction is retried', function () {
+    $runs = 0;
+    $booking = new class extends Booking
+    {
+        public function toInvoiceData(): InvoiceData
+        {
+            throw new PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock');
+        }
+    };
+    $booking->forceFill(['id' => 1]);
+    // Its own connection: the tests' one is already in a transaction, and only the outermost is retried.
+    config(['database.connections.outer' => ['driver' => 'sqlite', 'database' => ':memory:']]);
+
+    expect(function () use ($booking, &$runs) {
+        DB::connection('outer')->transaction(function () use ($booking, &$runs) {
+            $runs++;
+            app(Billing::class)->assertIssuable($booking);
+        }, 3);
+    })->toThrow(PDOException::class, 'Deadlock')
+        ->and($runs)->toBe(3);
 });
 
 it('recovers the other payables when the cache fails', function () {

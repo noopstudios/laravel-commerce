@@ -3,6 +3,7 @@
 namespace Noop\Commerce;
 
 use Closure;
+use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use InvalidArgumentException;
@@ -37,6 +38,8 @@ use Throwable;
  */
 class Billing
 {
+    use DetectsConcurrencyErrors;
+
     public function __construct(private readonly Commerce $commerce) {}
 
     /**
@@ -210,6 +213,11 @@ class Billing
         } catch (MoloniException|CommerceException|InvalidArgumentException $e) {
             throw new DocumentNotIssuable(__(':payable cannot be invoiced: :reason', ['payable' => $payable->paymentLabel(), 'reason' => $e->getMessage()]), previous: $e);
         } catch (Throwable $e) {
+            // Whoever owns the transaction must see it as it is, to run it again.
+            if ($this->causedByConcurrencyError($e)) {
+                throw $e;
+            }
+
             // The host's toInvoiceData() may throw anything, SQL included: only for the log.
             throw new DocumentNotIssuable(__(':payable cannot be invoiced: its invoice data could not be read.', ['payable' => $payable->paymentLabel()]), previous: $e);
         }
