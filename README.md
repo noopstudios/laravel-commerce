@@ -298,12 +298,12 @@ O `laravel-moloni` emite por uma de duas plataformas, escolhida em `MOLONI_PLATF
 
 ### Mudar de plataforma
 
-Muda **sem encomendas confirmadas por pagar nem referências por pagar**, sem faturas por liquidar, sem documentos por emitir ou por confirmar, e com a fila vazia. As encomendas em rascunho podem ficar: `confirm()` volta a calcular tudo. O que ficar para trás nunca é cobrado nem faturado por outro valor em silêncio:
+Muda **sem encomendas confirmadas por pagar nem referências por pagar**, sem faturas por liquidar, sem documentos por emitir ou por confirmar, e com a fila vazia. As encomendas em rascunho sem documento podem ficar: `confirm()` volta a calcular tudo. Um rascunho que já tem uma fatura ou fatura-recibo adotada tem de ser confirmado (e pago) **antes** de mudar: depois, o total calculado pela nova plataforma pode não ser o desse documento e `confirm()` recusa-o. O que ficar para trás nunca é cobrado nem faturado por outro valor em silêncio:
 
 | O que ficou | O que acontece | O que fazer |
 | --- | --- | --- |
 | Encomenda confirmada, sem documento, cujo total muda | Pedir Multibanco ou MB WAY, a pró-forma e o documento são recusados (`DocumentNotIssuable`, com os dois totais) | Cancelar e criar outra |
-| A mesma, mas já paga (referência antiga, pagamento manual) | O pagamento fica registado; o documento não sai, o erro é reportado e o painel mostra "Documento em falta" | Emitir o documento à mão no Moloni pelo valor pago e adotá-lo: `Moloni::adopt(DocumentType::InvoiceReceipt, $id, $order)` |
+| A mesma, mas já paga (referência antiga, pagamento manual) | O pagamento fica registado; o documento não sai, o erro é reportado e o painel mostra "Documento em falta" | Emitir o documento à mão no Moloni pelo total da encomenda e adotá-lo. Circuito A, uma fatura-recibo: `Moloni::adopt(DocumentType::InvoiceReceipt, $id, $order)`. Circuito B, uma fatura: `Moloni::adopt(DocumentType::Invoice, $id, $order)`, e depois **Emitir documentos** para o recibo |
 | Fatura da outra plataforma por pagar | Continua a valer: não se emite outra, e as notas de crédito dela continuam a abater à dívida. Os pagamentos ficam registados, mas sem recibo; o erro é reportado e o painel diz de que documento se trata. Não entra em pagamentos de várias encomendas | Voltar à plataforma antiga e usar **Emitir documentos** |
 | Documento por confirmar na outra plataforma | Bloqueia a encomenda, porque pode existir; o painel di-lo | Voltar à plataforma antiga e reconciliá-lo |
 
@@ -325,7 +325,7 @@ $attempt = Commerce::mbway($order, '912345678');
 Devolvem a tentativa do `laravel-eupago` (`PaymentAttempt`, com `entity`, `reference`, `amount_cents`, `expires_at`). Regras:
 
 - Exigem o `laravel-eupago` instalado, a encomenda em `EUR` e a aceitar pagamentos (`pending_payment` ou `partially_paid`).
-- O total da encomenda tem de ser o do documento emitido ou por emitir, e o documento tem de poder ser emitido; senão lança `DocumentNotIssuable` e nada se pede ao EuPago.
+- O total da encomenda tem de ser o do documento emitido ou por emitir, e o documento tem de poder ser emitido; senão lança `DocumentNotIssuable` e nada se pede ao EuPago. Com um documento adotado, que pode ter cêntimos de diferença, o que conta é o que ele ainda deve: pede-se até esse valor (no circuito B, passa-o em `$amountCents`), e uma fatura-recibo adotada não deve nada.
 - Sem valor, pede-se a dívida. No circuito A só se aceita a dívida exata; no B, mais de zero e até à dívida.
 - O `$expiresOn` (opcional) é uma data: a referência vale até ao fim desse dia em Lisboa (hora e fuso ignorados; um dia passado é recusado). Com `null` vale o `multibanco_days` do EuPago. Uma referência pendente ainda válida e do mesmo valor volta sem mudar: lê o `expires_at` da tentativa devolvida.
 - **Nunca dentro de uma transação de base de dados** (o `laravel-eupago` recusa).

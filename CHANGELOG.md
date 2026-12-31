@@ -16,9 +16,10 @@ Precisa da versão do `laravel-moloni` que traz o Moloni ON, também na platafor
 
 - **Ao atualizar, também na plataforma clássica:**
   - `Order::confirm()` chama `toInvoiceData()` e recusa uma encomenda cujas linhas não somem o total do documento: o de uma fatura já adotada ou, numa subclasse, o do seu `toInvoiceData()`. Uma importação com diferenças de cêntimos passa a parar aqui, com as linhas ainda editáveis.
-  - `Commerce::multibanco()`, `Commerce::mbway()` e a ação **Pró-forma** recusam um payable cujo total não é o do seu documento, ou o que o Moloni faturaria. Os pagamentos já recebidos registam-se sempre.
-  - `Billing::sync()` recusa a fatura do circuito B de uma encomenda cujo total não é o que o Moloni faturaria, em vez de a emitir por outro valor.
-- `Order::confirm()` volta a calcular também os valores guardados em cada linha.
+  - `Commerce::multibanco()`, `Commerce::mbway()` e a ação **Pró-forma** recusam um payable cujo total não é o do seu documento, ou o que o Moloni faturaria. Um `toInvoiceData()` que lança uma exceção dá também `DocumentNotIssuable`, com a original em `getPrevious()`. Os pagamentos já recebidos registam-se sempre.
+  - Com um documento adotado, `multibanco()` e `mbway()` recusam só um valor acima do que ele ainda deve: uma fatura com cêntimos a menos cobra-se até ao valor dela, e uma encomenda com uma fatura-recibo adotada já não se cobra.
+  - `Billing::sync()` recusa a fatura do circuito B de uma encomenda cujo total não é o que o Moloni faturaria, em vez de a emitir por outro valor. Se o documento pedido ficar mesmo assim com outro total (o `toInvoiceData()` mudou entretanto), `sync()` lança `DocumentNotIssuable`, que os caminhos automáticos reportam; o documento fica como está.
+- `Order::confirm()` volta a calcular também os valores guardados em cada linha, e só grava as linhas que mudam.
 - `commerce:recover` reporta uma só vez o que só se resolve com alguém a agir.
 
 ## 0.2.0 — 2026-12-03
