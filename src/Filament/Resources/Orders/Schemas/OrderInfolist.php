@@ -8,6 +8,7 @@ use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\EmbeddedTable;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
+use Noop\Commerce\Billing;
 use Noop\Commerce\Commerce;
 use Noop\Commerce\Enums\BillingFlow;
 use Noop\Commerce\Enums\OrderStatus;
@@ -33,7 +34,11 @@ class OrderInfolist
                         ->color(fn (OrderStatus $state): string => $state->getColor()),
                     TextEntry::make('documents')->label(__('Documents'))->badge()->color('danger')
                         ->state(__('Document missing'))
-                        ->helperText(__('Use "Issue documents" to request it.'))
+                        ->helperText(function (Order $record): string {
+                            $stuck = app(Billing::class)->stuckOnAnotherPlatform($record);
+
+                            return $stuck === null ? __('Use "Issue documents" to request it.') : Billing::stuckMessage($stuck);
+                        })
                         ->visible(fn (Order $record): bool => OrderResource::documentMissing($record)),
                     TextEntry::make('billing_flow')->label(__('Billing flow'))
                         ->formatStateUsing(fn (BillingFlow $state): string => $state->getLabel()),

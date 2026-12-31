@@ -3,8 +3,10 @@
 use Carbon\CarbonInterface;
 use Filament\Actions\Testing\TestAction;
 use Filament\Facades\Filament;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Livewire;
+use Noop\Commerce\Billing;
 use Noop\Commerce\Enums\BillingFlow;
 use Noop\Commerce\Enums\OrderStatus;
 use Noop\Commerce\Enums\PaymentMethod;
@@ -474,6 +476,39 @@ it('runs a document action on the chosen document, not on the first of the order
 
     expect($receipt->refresh()->status)->toBe(DocumentStatus::Voided)
         ->and($invoice->refresh()->status)->toBe(DocumentStatus::Issued);
+});
+
+it('gives the PDF of an order document on both Moloni platforms', function (string $platform) {
+    grantCommerce('view');
+    Gate::define('manage moloni', fn () => true);
+    config(['moloni.platform' => $platform]);
+    Moloni::fake();
+    $order = panelOrder(BillingFlow::InvoiceFirst);
+    $invoice = documentsOf($order, DocumentType::Invoice);
+    $url = route('filament.admin.moloni.documents.pdf', ['document' => $invoice]);
+
+    Livewire::test(OrderDocuments::class, ['order' => $order])
+        ->assertActionHasUrl(TestAction::make('downloadPdf')->table($invoice), $url);
+
+    $platform === 'on'
+        ? get($url)->assertOk()->assertHeader('Content-Type', 'application/pdf')
+        : get($url)->assertRedirect(Moloni::pdfLink($invoice));
+})->with(['classic', 'on']);
+
+it('tells the operator what is missing on another Moloni platform', function () {
+    grantCommerce('view', 'manage');
+    Moloni::fake();
+    $order = panelOrder(BillingFlow::InvoiceFirst);
+    $message = Billing::stuckMessage(documentsOf($order, DocumentType::Invoice));
+    config(['moloni.platform' => 'on']);
+    Exceptions::fake();
+    Commerce::recordPayment([[$order, 500]], PaymentMethod::Transfer, now());
+
+    viewOrder($order->refresh())
+        ->assertSee($message)
+        ->callAction('issueDocuments')
+        ->assertNotified($message);
+    Livewire::test(OrderDocuments::class, ['order' => $order])->assertSee(__('Another Moloni platform'));
 });
 
 it('does not mount the documents of an order for a user without view', function () {

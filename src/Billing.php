@@ -13,6 +13,7 @@ use Noop\Commerce\Exceptions\DocumentNotIssuable;
 use Noop\Commerce\Models\Order;
 use Noop\Commerce\Models\Payment;
 use Noop\Commerce\Models\PaymentAllocation;
+use Noop\Moloni\Classic\ClassicPlatform;
 use Noop\Moloni\Contracts\Invoiceable;
 use Noop\Moloni\Contracts\Platform;
 use Noop\Moloni\Data\PaymentData;
@@ -64,6 +65,10 @@ class Billing
      * again, and a receipt cancelled in Moloni is replaced by a new one. Without it, any receipt of
      * a payment, cancelled included, counts. Exceptions propagate.
      *
+     * A document of another Moloni platform counts like any other, so nothing is issued twice, but
+     * nothing can be done with it here: once the rest is requested, one that something still waits
+     * for is refused.
+     *
      * @throws DocumentNotIssuable When nothing more can be requested until someone acts.
      */
     public function sync(Model&Payable $payable, bool $retryFailed = false): void
@@ -82,6 +87,10 @@ class Billing
             }
 
             $this->syncReceipts($payable, $retryFailed);
+        }
+
+        if (($document = $this->stuckOnAnotherPlatform($payable)) !== null) {
+            throw new DocumentNotIssuable(self::stuckMessage($document));
         }
     }
 
@@ -121,6 +130,66 @@ class Billing
                 'invoiced' => number_format($invoicedCents / 100, 2, '.', ''),
             ]));
         }
+    }
+
+    /**
+     * The document of another Moloni platform that something of the payable waits for in vain: an
+     * unconfirmed one, which is never confirmed here, or an issued invoice whose payment has no
+     * receipt, which can only be issued there.
+     */
+    public function stuckOnAnotherPlatform(Model&Payable $payable): ?InvoiceDocument
+    {
+        $invoice = $this->liveInvoice($payable->getMorphClass(), $payable->getKey());
+
+        if ($invoice?->status === DocumentStatus::Unknown && ! self::onPlatform($invoice)) {
+            return $invoice;
+        }
+
+        if ($payable->billingFlow() === BillingFlow::PayFirst) {
+            return null;
+        }
+
+        foreach ($this->paymentsToReceipt($payable) as $payment) {
+            $receipt = InvoiceDocument::query()
+                ->where('type', DocumentType::Receipt)
+                ->whereIn('status', DocumentStatus::live())
+                ->where('invoiceable_type', $payment->getMorphClass())
+                ->where('invoiceable_id', $payment->getKey())
+                ->first();
+
+            if ($receipt !== null) {
+                if ($receipt->status === DocumentStatus::Unknown && ! self::onPlatform($receipt)) {
+                    return $receipt;
+                }
+
+                continue;
+            }
+
+            foreach ($payment->allocations()->orderBy('id')->get() as $allocation) {
+                $invoice = $this->liveInvoice($allocation->payable_type, $allocation->payable_id);
+
+                if ($invoice?->type === DocumentType::Invoice && $invoice->status === DocumentStatus::Issued && ! self::onPlatform($invoice)) {
+                    return $invoice;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    public static function stuckMessage(InvoiceDocument $document): string
+    {
+        return __('The document :document belongs to another Moloni platform: what is missing must be dealt with there.', [
+            'document' => $document->document_number ?? $document->reference,
+        ]);
+    }
+
+    /**
+     * Whether the document belongs to the configured Moloni platform, the only one it can be acted on in.
+     */
+    public static function onPlatform(InvoiceDocument $document): bool
+    {
+        return $document->recordedPlatform() === app(Platform::class)->key();
     }
 
     /**
@@ -225,24 +294,28 @@ class Billing
 
     /**
      * The same key returns a failed receipt and sends it again. Each receipt cancelled in Moloni
-     * moves the key on, so a replacement is a new receipt. Call under the payment's lock: the count
-     * is stable there while the payment has no live receipt.
+     * moves the key on, so a replacement is a new receipt. Each platform has its own keys (classic
+     * the original ones): a receipt that failed on another cannot be sent again. Call under the
+     * payment's lock: the count is stable there while the payment has no live receipt.
      */
     private function receiptKey(Payment $payment): string
     {
+        $platform = app(Platform::class)->key();
+        $key = $platform === ClassicPlatform::KEY ? "payment-{$payment->id}" : "payment-{$payment->id}-{$platform}";
         $voided = InvoiceDocument::query()
+            ->where('platform', $platform)
             ->where('type', DocumentType::Receipt)
             ->where('invoiceable_type', $payment->getMorphClass())
             ->where('invoiceable_id', $payment->getKey())
             ->where('status', DocumentStatus::Voided)
             ->count();
 
-        return $voided === 0 ? "payment-{$payment->id}" : "payment-{$payment->id}-{$voided}";
+        return $voided === 0 ? $key : "{$key}-{$voided}";
     }
 
     /**
      * The payment's allocations as receipt allocations, summed per invoice, or null while any
-     * payable it paid has no issued invoice.
+     * payable it paid has no issued invoice on the configured platform.
      *
      * @return list<array{0: InvoiceDocument, 1: int}>|null
      */
@@ -253,7 +326,7 @@ class Billing
         foreach ($payment->allocations()->orderBy('id')->get() as $allocation) {
             $invoice = $this->liveInvoice($allocation->payable_type, $allocation->payable_id);
 
-            if ($invoice === null || $invoice->type !== DocumentType::Invoice || $invoice->status !== DocumentStatus::Issued) {
+            if ($invoice === null || $invoice->type !== DocumentType::Invoice || $invoice->status !== DocumentStatus::Issued || ! self::onPlatform($invoice)) {
                 return null;
             }
 
@@ -265,7 +338,8 @@ class Billing
     }
 
     /**
-     * The payable's live invoice or invoice-receipt (the one that holds its active_key).
+     * The payable's live invoice or invoice-receipt (the one that holds its active_key), whatever
+     * its platform.
      */
     private function liveInvoice(string $payableType, int|string $payableId): ?InvoiceDocument
     {

@@ -7,8 +7,10 @@ use Noop\Commerce\Billing;
 use Noop\Commerce\Enums\BillingFlow;
 use Noop\Commerce\Enums\OrderStatus;
 use Noop\Commerce\Enums\PaymentMethod;
+use Noop\Commerce\Exceptions\CommerceException;
 use Noop\Commerce\Exceptions\DocumentNotIssuable;
 use Noop\Commerce\Facades\Commerce;
+use Noop\Commerce\Filament\Actions\RecordPaymentAction;
 use Noop\Commerce\Filament\Resources\Orders\OrderResource;
 use Noop\Commerce\Models\Order;
 use Noop\Commerce\Models\Payment;
@@ -257,6 +259,93 @@ it('neither charges nor invoices an order confirmed for the total of the other p
         ->and(InvoiceDocument::query()->count())->toBe(0);
     // By the payment, and by recover once for each order.
     Exceptions::assertReportedCount(3);
+});
+
+it('waits for no receipt of an invoice of the other platform, and never invoices it again', function () {
+    Exceptions::fake();
+    Moloni::fake();
+    $order = platformOrder(BillingFlow::InvoiceFirst);
+    $invoice = platformDocument($order, DocumentType::Invoice);
+    assert($invoice !== null);
+    Moloni::creditNote($invoice, [new CreditLine(3, 1)]);
+    $due = Commerce::dueCents($order);
+    config(['moloni.platform' => 'on']);
+
+    // Its credit note still counts.
+    expect($due)->toBeLessThan(3016)
+        ->and(Commerce::dueCents($order))->toBe($due);
+
+    $payment = platformPay($order, $due);
+
+    Exceptions::assertReportedCount(1);
+    expect($order->refresh()->status)->toBe(OrderStatus::Paid)
+        ->and(OrderResource::documentMissing($order))->toBeTrue()
+        ->and(fn () => app(Billing::class)->sync($order, retryFailed: true))->toThrow(DocumentNotIssuable::class, 'another Moloni platform')
+        ->and(platformCount(DocumentType::Receipt))->toBe(0)
+        ->and(platformCount(DocumentType::Invoice))->toBe(1);
+
+    config(['moloni.platform' => 'classic']);
+    Artisan::call('commerce:recover');
+
+    expect(platformDocument($payment, DocumentType::Receipt)?->status)->toBe(DocumentStatus::Issued)
+        ->and($invoice->outstandingCents())->toBe(0);
+});
+
+it('does not settle invoices of the two platforms with one receipt', function () {
+    Moloni::fake();
+    $classic = platformOrder(BillingFlow::InvoiceFirst);
+    config(['moloni.platform' => 'on']);
+    $on = platformOrder(BillingFlow::InvoiceFirst);
+
+    expect(RecordPaymentAction::jointCandidates($on))->toBe([])
+        ->and(fn () => Commerce::recordPayment([[$on, 100], [$classic, 100]], PaymentMethod::Transfer, now()))->toThrow(CommerceException::class, 'another Moloni platform')
+        ->and(Payment::query()->count())->toBe(0);
+});
+
+it('says when a document was left unconfirmed on the other platform', function (BillingFlow $flow) {
+    Exceptions::fake();
+    $moloni = Moloni::fake();
+    $order = platformDraft($flow);
+
+    if ($flow === BillingFlow::InvoiceFirst) {
+        $moloni->failNext(FailureType::Unknown);
+        $order->confirm();
+    } else {
+        $order->confirm();
+        $moloni->failNext(FailureType::Unknown);
+        platformPay($order, 3016);
+    }
+
+    app(Billing::class)->sync($order, retryFailed: true);
+    expect(OrderResource::documentMissing($order->refresh()))->toBeFalse();
+
+    config(['moloni.platform' => 'on']);
+
+    expect(OrderResource::documentMissing($order))->toBeTrue()
+        ->and(fn () => app(Billing::class)->sync($order, retryFailed: true))->toThrow(DocumentNotIssuable::class, 'another Moloni platform')
+        ->and(InvoiceDocument::query()->count())->toBe(1);
+})->with(BillingFlow::cases());
+
+it('issues the receipt of a new invoice when the one of the other platform failed', function () {
+    Exceptions::fake();
+    $moloni = Moloni::fake();
+    // 12.30 on both platforms.
+    $order = Order::factory()->create(['billing_flow' => BillingFlow::InvoiceFirst]);
+    $order->addItem(['name' => 'Consulting', 'unit_net_price' => '10', 'tax_rate' => 23]);
+    $order->confirm();
+    $moloni->failNext(FailureType::Validation);
+    $payment = platformPay($order, 500);
+    $invoice = platformDocument($order, DocumentType::Invoice);
+    assert($invoice !== null);
+    Moloni::cancel($invoice, 'Moved');
+    config(['moloni.platform' => 'on']);
+
+    app(Billing::class)->sync($order, retryFailed: true);
+
+    $receipt = platformDocument($payment, DocumentType::Receipt);
+    expect($receipt?->status)->toBe(DocumentStatus::Issued)
+        ->and($receipt?->platform)->toBe('on')
+        ->and(platformCount(DocumentType::Receipt))->toBe(2);
 });
 
 it('waits for a document lost on Moloni ON without failing it or issuing another', function () {

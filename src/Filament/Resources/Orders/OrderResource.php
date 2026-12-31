@@ -9,6 +9,7 @@ use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
+use Noop\Commerce\Billing;
 use Noop\Commerce\Commerce;
 use Noop\Commerce\Enums\BillingFlow;
 use Noop\Commerce\Enums\OrderStatus;
@@ -96,7 +97,8 @@ class OrderResource extends Resource
 
     /**
      * Whether a document the order should have by now has no live row: its invoice or
-     * invoice-receipt, or the receipt of a payment once the invoice is issued.
+     * invoice-receipt, or the receipt of a payment once the invoice is issued. One left unconfirmed
+     * on another Moloni platform is missing too: nothing here will confirm it.
      */
     public static function documentMissing(Order $order): bool
     {
@@ -108,6 +110,10 @@ class OrderResource extends Resource
 
         if ($order->total_cents <= 0) {
             return false;
+        }
+
+        if (app(Billing::class)->stuckOnAnotherPlatform($order) !== null) {
+            return true;
         }
 
         if ($order->billing_flow === BillingFlow::PayFirst) {
