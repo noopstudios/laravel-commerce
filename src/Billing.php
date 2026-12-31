@@ -225,7 +225,10 @@ class Billing
         self::assertSameTotal($payable, $data->totalCents());
     }
 
-    private static function assertSameTotal(Payable $payable, int $invoicedCents): void
+    /**
+     * @throws DocumentNotIssuable
+     */
+    public static function assertSameTotal(Payable $payable, int $invoicedCents): void
     {
         if ($invoicedCents !== $payable->totalCents()) {
             throw new DocumentNotIssuable(__(':payable has a total of :total, but its Moloni document has :invoiced.', [

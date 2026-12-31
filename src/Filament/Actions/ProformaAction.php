@@ -40,7 +40,9 @@ class ProformaAction extends Action
             ->successNotificationTitle(__('A pro-forma was requested.'))
             ->action(fn (Order $record, array $data) => $this->callCommerce(function () use ($record, $data): void {
                 app(Billing::class)->assertNewDocumentIssuable($record);
-                Moloni::proforma($record, (string) $data['idempotency_key']);
+                $document = Moloni::proforma($record, (string) $data['idempotency_key']);
+                // Moloni read toInvoiceData() again. The document stays, whatever its total.
+                Billing::assertSameTotal($record, $document->expected_total_cents);
             }));
     }
 }

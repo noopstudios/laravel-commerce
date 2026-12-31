@@ -510,6 +510,16 @@ it('quotes no pro-forma for another total than the order, even once it is invoic
     expect(InvoiceDocument::query()->pluck('type')->all())->toBe([DocumentType::Invoice]);
 });
 
+it('tells the operator when the pro-forma was requested for another total than the order', function () {
+    grantCommerce('view', 'manage');
+    Moloni::fake();
+    $order = panelOrder();
+    Moloni::partialMock()->shouldReceive('proforma')->once()->andReturn(new InvoiceDocument(['expected_total_cents' => 1231]));
+
+    viewOrder($order)->callAction('proforma')
+        ->assertNotified("{$order->number} has a total of 12.30, but its Moloni document has 12.31.");
+});
+
 it('tells the operator what is missing on another Moloni platform', function () {
     grantCommerce('view', 'manage');
     Moloni::fake();
