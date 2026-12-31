@@ -5,6 +5,7 @@ namespace Noop\Commerce\Console;
 use Closure;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Support\Facades\Cache;
 use Noop\Commerce\Billing;
 use Noop\Commerce\Commerce;
@@ -49,9 +50,10 @@ class RecoverCommand extends Command
                 }
             } catch (DocumentNotIssuable $e) {
                 // Asking again changes nothing until someone acts: each problem is reported once, not
-                // every run. A hidden cause is told by its code and where it was thrown: its message may vary.
+                // every run. A hidden cause is told by its code and where it was thrown: its message may vary,
+                // except for a missing model, all thrown by the same line, whose message names it.
                 $cause = $e->getPrevious();
-                $problem = md5($e->getMessage().($cause === null ? '' : $cause::class.$cause->getCode().$cause->getFile().$cause->getLine()));
+                $problem = md5($e->getMessage().($cause === null ? '' : $cause::class.$cause->getCode().$cause->getFile().$cause->getLine().($cause instanceof ModelNotFoundException ? $cause->getMessage() : '')));
 
                 // Without a cache, every run: throwing here would stop the others.
                 if (rescue(fn () => Cache::add("commerce-not-issuable:{$type}:{$id}:{$problem}", true, now()->addDays(2)), true, report: false)) {
