@@ -64,14 +64,20 @@ class OrderItem extends Model
 
         static::saving(function (self $item) use ($guard) {
             $guard($item);
-
-            // Line amounts as Moloni will compute them, so the amount charged is the amount invoiced.
-            $line = $item->toInvoiceLine();
-
-            $item->subtotal_cents = $line->lineNetCents();
-            $item->tax_cents = $line->lineTaxCents();
-            $item->total_cents = $item->subtotal_cents + $item->tax_cents;
+            $item->computeAmounts();
         });
+    }
+
+    /**
+     * Line amounts as Moloni will compute them, so the amount charged is the amount invoiced.
+     */
+    public function computeAmounts(): void
+    {
+        $line = $this->toInvoiceLine();
+
+        $this->subtotal_cents = $line->lineNetCents();
+        $this->tax_cents = $line->lineTaxCents();
+        $this->total_cents = $this->subtotal_cents + $this->tax_cents;
     }
 
     protected function casts(): array

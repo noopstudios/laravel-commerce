@@ -14,6 +14,7 @@ use Noop\Commerce\Facades\Commerce;
 use Noop\Commerce\Filament\Actions\RecordPaymentAction;
 use Noop\Commerce\Filament\Resources\Orders\OrderResource;
 use Noop\Commerce\Models\Order;
+use Noop\Commerce\Models\OrderItem;
 use Noop\Commerce\Models\Payment;
 use Noop\Commerce\Tests\Fixtures\Booking;
 use Noop\Commerce\Tests\Fixtures\LosingOnPlatform;
@@ -514,6 +515,21 @@ it('recovers the other payables when the cache fails', function () {
     Exceptions::assertReported(DocumentNotIssuable::class);
     expect(platformDocument($stale, DocumentType::Invoice))->toBeNull()
         ->and(platformDocument($order, DocumentType::Invoice)?->status)->toBe(DocumentStatus::Issued);
+});
+
+it('saves at confirmation only the lines whose amounts change', function () {
+    $saved = [];
+    [$same, $other] = [platformDraft(), platformDraft()];
+    OrderItem::saved(function (OrderItem $item) use (&$saved) {
+        $saved[] = $item->name;
+    });
+
+    $same->confirm();
+    expect($saved)->toBe([]);
+
+    config(['moloni.platform' => 'on']);
+    $other->confirm();
+    expect($saved)->toBe(['A', 'B']);
 });
 
 it('settles an order paid under the other platform with the invoice issued by hand', function (BillingFlow $flow, DocumentType $type, int $receipts) {

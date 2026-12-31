@@ -193,8 +193,14 @@ class Order extends Model implements Invoiceable, Payable
                 throw new CommerceException("Order {$order->number} has no lines.");
             }
 
-            // Lines saved under another Moloni platform may be a cent off: saving computes them again.
-            $order->items()->get()->each(fn (OrderItem $item) => $item->save());
+            // Lines saved under another Moloni platform may be a cent off.
+            $order->items()->get()->each(function (OrderItem $item) {
+                $item->computeAmounts();
+
+                if ($item->isDirty()) {
+                    $item->save();
+                }
+            });
             $order->forceFill($order->sumLines());
             app(Billing::class)->assertIssuable($order);
 
