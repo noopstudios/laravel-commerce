@@ -156,6 +156,8 @@ Cada método de `Payable` e quando o pacote o chama:
 
 Para o morph do teu modelo vale o que o README do `laravel-moloni` diz sobre o morph map: define-o antes do primeiro documento e não o mudes.
 
+**O total é o que o Moloni vai faturar.** Guarda em `total_cents` o `toInvoiceData()->totalCents()` do momento em que fechas o modelo, nunca uma conta tua. `Commerce::multibanco()` e `mbway()` recusam (`DocumentNotIssuable`) um payable cujo total não é o do documento, ou que o Moloni não poderia emitir; para o saberes logo ao fechar o modelo, chama `app(\Noop\Commerce\Billing::class)->assertIssuable($model)`. Estas chamadas correm o teu `toInvoiceData()`.
+
 O pacote não pede a fatura do circuito B de um payable que não seja a sua `Order`: o teu modelo pede-a quando quiser, com `Moloni::invoice($model, $payment_terms_days)`, e o pacote trata dos recibos. No circuito A o pacote emite a fatura-recibo sozinho quando o payable fica pago. O plugin Filament foi pensado para o `Order` do pacote (níveis 1 e 2). No nível 3 o alias de morph `order` e o recurso **Encomendas** do plugin continuam a existir, mas só o recurso **Pagamentos** tem utilidade.
 
 ## Criar uma encomenda
@@ -210,6 +212,7 @@ $order->addItem($workshop, 2);   // a linha fica ligada ao workshop (relação `
 ```
 
 - **Totais.** São calculados a partir das linhas de fatura, linha a linha, como o Moloni os calcula (arredondamento half-up a duas casas; ver "Valores e totais" no README do `laravel-moloni`), por isso o valor cobrado é o valor faturado. `subtotal_cents`, `tax_cents` e `total_cents` atualizam-se a cada linha. Uma linha sem IVA precisa de `exemption_reason`.
+- **O que o Moloni recusaria.** `confirm()` lança `DocumentNotIssuable` (uma `CommerceException`), e a encomenda fica em rascunho, se a plataforma do Moloni configurada nunca pudesse emitir o documento (no Moloni ON: textos longos de mais, ver [Moloni clássico ou Moloni ON](#moloni-clássico-ou-moloni-on)) ou se a encomenda já tiver uma fatura adotada de outro total.
 - **`confirm()`** fecha o rascunho: passa a `pending_payment`, ou a `paid` logo (com `PayableSettled`, e sem documentos) quando o total é zero. Falha se não houver linhas. No circuito B pede ainda a fatura ao Moloni, depois do commit e sem nunca falhar por causa disso.
 - **`cancel()`** só se a encomenda for `draft`, `pending_payment` ou `expired` e não tiver pagamentos imputados. Não toca nos documentos do Moloni nem nas referências já pedidas: um pagamento que chegue depois vai para a fila de revisão.
 - **Número.** `PREFIX-<id>` (`COMMERCE_ORDER_PREFIX`). Há também um `public_token` (ULID) para URLs públicos.
@@ -282,7 +285,29 @@ Nada do que pede documentos corre dentro da transação de um pagamento, e nenhu
 - o documento fica `failed` (ou `unknown`, ver o README do `laravel-moloni`) e **os caminhos automáticos nunca o repetem**;
 - no painel aparece "Documento em falta" e a ação **Emitir documentos** (`Billing::sync($order, retryFailed: true)`) volta a pedir tudo o que falta, falhados incluídos: uma fatura ou fatura-recibo nova com os dados atuais da encomenda, um recibo falhado reenviado, e um recibo anulado no Moloni substituído por um novo.
 
-`commerce:recover` corre de cinco em cinco minutos e, para as encomendas `pending_payment`, `partially_paid` ou `paid` mexidas nas últimas 24 horas (exceto no nível 3, em que as tabelas das encomendas são tuas) e para os payables com imputações das últimas 24 horas, pede o que falta e nunca existiu: a fatura do circuito B, a fatura-recibo do circuito A, os recibos. Apanha o processo que morreu entre o commit e o pedido, e tenta outra vez o pedido que o Moloni recusou antes de existir documento. Não repete documentos falhados. Também se corre à mão: `php artisan commerce:recover`.
+`commerce:recover` corre de cinco em cinco minutos e, para as encomendas `pending_payment`, `partially_paid` ou `paid` mexidas nas últimas 24 horas (exceto no nível 3, em que as tabelas das encomendas são tuas) e para os payables com imputações das últimas 24 horas, pede o que falta e nunca existiu: a fatura do circuito B, a fatura-recibo do circuito A, os recibos. Apanha o processo que morreu entre o commit e o pedido, e tenta outra vez o pedido que o Moloni recusou antes de existir documento. Não repete documentos falhados. O que só se resolve com alguém a agir (`DocumentNotIssuable`: total diferente do do documento, documento de outra plataforma do Moloni) é reportado uma vez, não a cada corrida. Também se corre à mão: `php artisan commerce:recover`.
+
+## Moloni clássico ou Moloni ON
+
+O `laravel-moloni` emite por uma de duas plataformas, escolhida em `MOLONI_PLATFORM` (`classic`, por omissão, ou `on`; ver "Moloni ON" no README dele). Aqui não há nada a configurar: os totais, os limites e os documentos seguem essa escolha.
+
+- **Totais.** As duas arredondam o IVA de forma diferente, e o mesmo carrinho pode diferir em cêntimos. O pacote usa sempre a regra da plataforma configurada, por isso o valor cobrado é o faturado em ambas.
+- **Limites.** O Moloni ON aceita 250 caracteres no nome da linha e na referência do cliente e 50 na referência do produto. `confirm()` recusa o que não couber, antes de alguém pagar.
+- **Resposta perdida.** No Moloni ON, um documento por confirmar só volta a ser enviado 5 minutos depois. Entretanto conta como vivo: o pacote não pede outro nem o dá por falhado, e os recibos esperam por ele.
+- **PDF.** O Moloni ON não dá ligações: a ação do painel serve o próprio PDF. No teu código usa `Moloni::pdfBytes()`, que funciona nas duas.
+
+### Mudar de plataforma
+
+Muda **sem encomendas confirmadas por pagar nem referências por pagar**, sem faturas por liquidar, sem documentos por emitir ou por confirmar, e com a fila vazia. As encomendas em rascunho podem ficar: `confirm()` volta a calcular tudo. O que ficar para trás nunca é cobrado nem faturado por outro valor em silêncio:
+
+| O que ficou | O que acontece | O que fazer |
+| --- | --- | --- |
+| Encomenda confirmada, sem documento, cujo total muda | Pedir Multibanco ou MB WAY, a pró-forma e o documento são recusados (`DocumentNotIssuable`, com os dois totais) | Cancelar e criar outra |
+| A mesma, mas já paga (referência antiga, pagamento manual) | O pagamento fica registado; o documento não sai, o erro é reportado e o painel mostra "Documento em falta" | Emitir o documento à mão no Moloni pelo valor pago e adotá-lo: `Moloni::adopt(DocumentType::InvoiceReceipt, $id, $order)` |
+| Fatura da outra plataforma por pagar | Continua a valer: não se emite outra, e as notas de crédito dela continuam a abater à dívida. Os pagamentos ficam registados, mas sem recibo; o erro é reportado e o painel diz de que documento se trata. Não entra em pagamentos de várias encomendas | Voltar à plataforma antiga e usar **Emitir documentos** |
+| Documento por confirmar na outra plataforma | Bloqueia a encomenda, porque pode existir; o painel di-lo | Voltar à plataforma antiga e reconciliá-lo |
+
+Voltar à plataforma antiga é repor `MOLONI_PLATFORM` e as definições dela.
 
 ## Pagamentos
 
@@ -300,6 +325,7 @@ $attempt = Commerce::mbway($order, '912345678');
 Devolvem a tentativa do `laravel-eupago` (`PaymentAttempt`, com `entity`, `reference`, `amount_cents`, `expires_at`). Regras:
 
 - Exigem o `laravel-eupago` instalado, a encomenda em `EUR` e a aceitar pagamentos (`pending_payment` ou `partially_paid`).
+- O total da encomenda tem de ser o do documento emitido ou por emitir, e o documento tem de poder ser emitido; senão lança `DocumentNotIssuable` e nada se pede ao EuPago.
 - Sem valor, pede-se a dívida. No circuito A só se aceita a dívida exata; no B, mais de zero e até à dívida.
 - O `$expiresOn` (opcional) é uma data: a referência vale até ao fim desse dia em Lisboa (hora e fuso ignorados; um dia passado é recusado). Com `null` vale o `multibanco_days` do EuPago. Uma referência pendente ainda válida e do mesmo valor volta sem mudar: lê o `expires_at` da tentativa devolvida.
 - **Nunca dentro de uma transação de base de dados** (o `laravel-eupago` recusa).
@@ -331,7 +357,7 @@ O pagamento é imputado de imediato, na mesma transação, e a encomenda atualiz
 Um pagamento pode pagar várias encomendas do circuito B, com um só recibo no Moloni. As regras, verificadas antes de gravar nada:
 
 - todas em circuito B (o circuito A não partilha pagamentos);
-- cada uma com a **fatura já emitida**;
+- cada uma com a **fatura já emitida**, na plataforma do Moloni configurada;
 - todas faturadas ao **mesmo cliente do Moloni**;
 - nenhuma faturada a consumidor final (sem NIF);
 - no máximo 25 payables por pagamento.
@@ -399,7 +425,7 @@ $payment = Commerce::importPayment(
 Para pagamentos anteriores ao pacote. Importa por esta ordem:
 
 1. adota a fatura ou fatura-recibo de cada encomenda: `Moloni::adopt(...)`; a `Order` do pacote adota-se ainda em rascunho;
-2. confirma a encomenda (`$order->confirm()`): confirmar uma encomenda sem fatura pede uma no circuito B;
+2. confirma a encomenda (`$order->confirm()`): confirmar uma encomenda sem fatura pede uma no circuito B, e uma com fatura adotada só se confirma se o total for o dela (acerta as linhas enquanto é rascunho);
 3. `Commerce::importPayment(...)`;
 4. adota o recibo com o pagamento como `invoiceable`: `Moloni::adopt(DocumentType::Receipt, $id, $payment)`.
 
@@ -484,7 +510,7 @@ Acrescenta o recurso **Encomendas** e o recurso **Pagamentos** (só de leitura: 
 
 Define-as no teu `Gate` ou no teu pacote de permissões. Uma permissão `null` (ou vazia) nunca concede nada. O pacote regista as suas policies, exceto para um modelo em que já tenhas registado uma; um host que registe a sua própria policy para o modelo da encomenda ou para `Payment` tem de definir nela a habilitação `manage`, senão todas as ações ficam escondidas.
 
-- **Encomendas.** Lista com número, nome, total, dívida, estado e circuito, e filtro por estado. A página da encomenda mostra os dados, as linhas, os pagamentos (aplicados, em revisão, anulados), as tentativas do EuPago e os documentos do Moloni, e um aviso "Documento em falta" quando falta um. Ações: **Registar pagamento** (inclui pagar outras encomendas em aberto do mesmo cliente, com um só recibo), **Gerar referência Multibanco**, **Pedir MB WAY**, **Emitir documentos**, **Pró-forma** e **Cancelar encomenda**.
+- **Encomendas.** Lista com número, nome, total, dívida, estado e circuito, e filtro por estado. A página da encomenda mostra os dados, as linhas, os pagamentos (aplicados, em revisão, anulados), as tentativas do EuPago e os documentos do Moloni, e um aviso "Documento em falta" quando falta um, que diz qual é o documento quando a causa está noutra plataforma do Moloni. Ações: **Registar pagamento** (inclui pagar outras encomendas em aberto do mesmo cliente, com um só recibo), **Gerar referência Multibanco**, **Pedir MB WAY**, **Emitir documentos**, **Pró-forma** e **Cancelar encomenda**.
 - **Pagamentos.** Lista com filtro "em revisão" ligado por omissão. Ações: **Imputar a uma encomenda** (`allocate`), **Dar como tratado** (`resolveReview`) e **Anular** (`voidPayment`, só manuais sem recibo vivo).
 - **Documentos.** As ações das linhas (PDF, reemitir, nota de crédito, cancelar) são as do `laravel-moloni` e seguem as **permissões do Moloni**, não estas.
 - **Ações do EuPago.** As ações Multibanco e MB WAY e a tabela de tentativas só aparecem com o `laravel-eupago` instalado.

@@ -2,6 +2,25 @@
 
 Todas as alterações relevantes deste pacote ficam aqui. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/).
 
+## Por publicar
+
+Precisa da versão do `laravel-moloni` que traz o Moloni ON, também na plataforma clássica. Corre `php artisan migrate` antes de arrancar o código novo.
+
+### Adicionado
+
+- Moloni ON: com `MOLONI_PLATFORM=on` no `laravel-moloni`, os totais, os limites, os recibos e as notas de crédito seguem a plataforma configurada. O README diz como mudar de plataforma e o que acontece ao que ficar para trás.
+- `Noop\Commerce\Exceptions\DocumentNotIssuable`, uma `CommerceException`: o documento não pode ser emitido sem alguém agir. `Billing::assertIssuable($payable)` verifica-o para um modelo próprio.
+- Documentos de outra plataforma do Moloni: nunca se emite outro em seu lugar, não se pede um recibo que só pode sair lá, não entram num recibo de várias encomendas, e o painel e **Emitir documentos** dizem qual é o documento.
+
+### Alterado
+
+- **Ao atualizar, também na plataforma clássica:**
+  - `Order::confirm()` chama `toInvoiceData()` e recusa uma encomenda com uma fatura adotada de outro total. Uma importação com diferenças de cêntimos passa a parar aqui, com as linhas ainda editáveis.
+  - `Commerce::multibanco()`, `Commerce::mbway()` e a ação **Pró-forma** recusam um payable cujo total não é o do seu documento, ou o que o Moloni faturaria. Os pagamentos já recebidos registam-se sempre.
+  - `Billing::sync()` recusa a fatura do circuito B de uma encomenda cujo total não é o que o Moloni faturaria, em vez de a emitir por outro valor.
+- `Order::confirm()` volta a calcular também os valores guardados em cada linha.
+- `commerce:recover` reporta uma só vez o que só se resolve com alguém a agir.
+
 ## 0.2.0 — 2026-12-03
 
 ### Adicionado
