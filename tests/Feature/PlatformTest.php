@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
@@ -586,7 +587,7 @@ it('does not charge again what Moloni showed settled on an adopted invoice', fun
     $order = platformWithoutSync(fn () => platformOrder());
     platformAdopt($order, DocumentType::Invoice, 3016, reconciled: 3016);
 
-    expect(fn () => Commerce::multibanco($order))->toThrow(DocumentNotIssuable::class, 'Moloni shows 30.16 settled on X/1 that is not recorded here')
+    expect(fn () => Commerce::multibanco($order))->toThrow(DocumentNotIssuable::class, 'Moloni shows 30.16 settled on X/1 by documents not adopted here')
         ->and(PaymentAttempt::query()->count())->toBe(0);
 });
 
@@ -601,9 +602,9 @@ it('keeps what Moloni showed settled apart from what is paid later, until it is 
     expect($invoice->adoptionGapCents())->toBe(0);
     expectChargeableUpTo($order, 1016, 'Moloni shows 10.00 settled');
 
-    // The imported payment is that settlement, before and after its receipt is adopted.
+    // The imported payment may or may not be that settlement: its receipt tells.
     $payment = Commerce::importPayment([[$order, 1000]], PaymentMethod::Transfer, now(), 'old-1');
-    expectChargeableUpTo($order, 1016, 'only has 10.16 left');
+    expectChargeableUpTo($order, 16, 'Moloni shows 10.00 settled');
     $receipt = platformAdoptOn($invoice, DocumentType::Receipt, 502, 1000, $payment);
     expectChargeableUpTo($order, 1016, 'only has 10.16 left');
 
@@ -621,6 +622,72 @@ it('counts an imported payment once when its receipt was adopted for the order',
     Commerce::importPayment([[$order, 1000]], PaymentMethod::Transfer, now(), 'old-1');
 
     expectChargeableUpTo($order, 2016, 'only has 20.16 left');
+});
+
+it('takes off both an imported payment and what Moloni showed settled by something else', function () {
+    Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
+    $invoice = platformAdopt($order, DocumentType::Invoice, 3016, reconciled: 1000, by: [501]);
+    $payment = Commerce::importPayment([[$order, 1000]], PaymentMethod::Transfer, now(), 'old-1');
+    expectChargeableUpTo($order, 1016, 'Moloni shows 10.00 settled on X/1 by documents not adopted here');
+
+    platformAdoptOn($invoice, DocumentType::Receipt, 502, 1000, $payment);
+    expectChargeableUpTo($order, 1016, 'Moloni shows 10.00 settled');
+    platformAdoptOn($invoice, DocumentType::CreditNote, 501, 1000, $order);
+    expectChargeableUpTo($order, 1016, 'only has 10.16 left');
+});
+
+it('takes a receipt adopted for the order for that of an imported payment only when the amounts agree', function () {
+    Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
+    $invoice = platformAdopt($order, DocumentType::Invoice, 3016);
+    platformAdoptOn($invoice, DocumentType::Receipt, 502, 500, $order);
+    Commerce::importPayment([[$order, 1000]], PaymentMethod::Transfer, now(), 'old-1');
+
+    expectChargeableUpTo($order, 1516, 'only has 15.16 left');
+});
+
+it('counts a payment once when its receipt changes while the charge is checked', function (bool $issued) {
+    Exceptions::fake();
+    $moloni = Moloni::fake();
+    $order = platformWithoutSync(fn () => platformOrder(BillingFlow::InvoiceFirst));
+    platformAdopt($order, DocumentType::Invoice, 3015);
+    $pay = fn () => platformPay($order, 1000);
+    $payment = $issued ? $pay() : platformWithoutSync($pay);
+    $changed = 0;
+    // Whatever is read first, the receipt fails, or is issued, right after the payments are read.
+    DB::listen(function (QueryExecuted $query) use ($order, $payment, $issued, &$changed) {
+        if ($changed === 0 && str_starts_with($query->sql, 'select * from "payment_allocations"')) {
+            $changed++;
+            $issued
+                ? platformDocument($payment, DocumentType::Receipt)?->update(['status' => DocumentStatus::Failed])
+                : app(Billing::class)->sync($order);
+        }
+    });
+
+    app(Billing::class)->assertChargeable($order, 2015);
+    expect($changed)->toBe(1)
+        ->and(platformDocument($payment, DocumentType::Receipt)?->status)->toBe($issued ? DocumentStatus::Failed : DocumentStatus::Issued);
+
+    $issued ? app(Billing::class)->sync($order, retryFailed: true) : null;
+    $changed = 0;
+    expect(fn () => app(Billing::class)->assertChargeable($order, 2016))->toThrow(DocumentNotIssuable::class, 'only has 20.15 left');
+})->with(['it fails' => [true], 'it is issued' => [false]]);
+
+it('charges a circuit A order in full once its smaller adopted invoice is cancelled', function () {
+    Moloni::fake();
+    $eupago = Eupago::fake();
+    $order = platformWithoutSync(fn () => platformOrder());
+    $invoice = platformAdopt($order, DocumentType::Invoice, 3015);
+    expect(fn () => Commerce::multibanco($order))->toThrow(DocumentNotIssuable::class, 'only has 30.15 left');
+
+    Moloni::cancel($invoice, 'Another total');
+    travel(1)->minute();
+    $attempt = Commerce::multibanco($order);
+    assert($attempt instanceof PaymentAttempt);
+    $eupago->pay($attempt);
+
+    expect(platformDocument($order, DocumentType::InvoiceReceipt)?->expected_total_cents)->toBe(3016);
 });
 
 it('does not take a receipt issued after the adoption for what Moloni showed settled then', function () {

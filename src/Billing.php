@@ -139,7 +139,7 @@ class Billing
         $invoice = $this->liveInvoice($payable->getMorphClass(), $payable->getKey());
 
         if ($invoice?->error_type === IssueDocument::TOTAL_MISMATCH) {
-            throw new DocumentNotIssuable(__(':payable cannot be charged: Moloni issued :document for another total than expected. Check it in Moloni, then cancel or reissue it.', [
+            throw new DocumentNotIssuable(__(':payable cannot be charged: Moloni issued :document for another total than expected. Check it in Moloni, then cancel it there and issue it again.', [
                 'payable' => $payable->paymentLabel(),
                 'document' => $invoice->document_number ?? $invoice->reference,
             ]));
@@ -158,36 +158,51 @@ class Billing
      * Refuses an amount above what the invoice owes once every payment made has its receipt.
      * Payments without one linked to it are taken off here, the others already are. So is what
      * Moloni showed settled when the invoice was adopted and no document adopted since accounts
-     * for, cancelled ones included; an imported payment waiting for its receipt is part of that.
-     * It is not adoptionGapCents(), which the receipts issued since make smaller.
+     * for, cancelled ones included, even if an imported payment without its receipt could be it:
+     * only the receipt tells. It is not adoptionGapCents(), which the receipts issued since make
+     * smaller.
+     *
+     * The links are read once, for both the balance and which payments have a receipt, and before
+     * the payments: a payment or receipt committed in between is counted once, or refuses.
      */
     private function assertOwed(Model&Payable $payable, InvoiceDocument $invoice, int $amountCents): void
     {
         $snapshot = $invoice->payload['adopted'] ?? [];
-        $ofPayment = fn (?InvoiceDocument $document) => $document?->invoiceable_type === (new Payment)->getMorphClass();
-
         $links = $invoice->settledBy()->with('document')->get()->filter(fn (InvoiceDocumentLink $link) => $link->document?->type->settlesDebt() === true);
+        $live = $links->filter(fn (InvoiceDocumentLink $link) => $link->document?->status->isLive() === true);
         $adopted = $links->filter(fn (InvoiceDocumentLink $link) => isset($link->document?->payload['adopted']));
-        $receipts = $links->filter(fn (InvoiceDocumentLink $link) => $link->document?->type === DocumentType::Receipt && $link->document->status->isLive());
+        $balanceCents = $invoice->type === DocumentType::Invoice ? $invoice->expected_total_cents - (int) $live->sum('amount_cents') : 0;
 
-        $waiting = PaymentAllocation::query()
+        [$ofPayments, $ofOthers] = $live
+            ->filter(fn (InvoiceDocumentLink $link) => $link->document?->type === DocumentType::Receipt)
+            ->partition(fn (InvoiceDocumentLink $link) => $link->document?->invoiceable_type === (new Payment)->getMorphClass())
+            ->all();
+        // A receipt adopted for anything but its payment is that of an imported one of its amount.
+        $unowned = $ofOthers->intersect($adopted)->pluck('amount_cents');
+
+        $waitingCents = (int) PaymentAllocation::query()
             ->where('payable_type', $payable->getMorphClass())
             ->where('payable_id', $payable->getKey())
-            ->whereNotIn('payment_id', $receipts->pluck('document')->filter($ofPayment)->pluck('invoiceable_id'))
+            ->whereNotIn('payment_id', $ofPayments->pluck('document.invoiceable_id'))
             ->whereHas('payment', fn ($payment) => $payment->whereNull('voided_at'))
             ->with('payment')
-            ->get();
-        $importedCents = (int) $waiting->filter(fn (PaymentAllocation $allocation) => $allocation->payment?->source === PaymentSource::Import)->sum('amount_cents');
-        $paidCents = (int) $waiting->sum('amount_cents') - $importedCents;
+            ->get()
+            ->reject(function (PaymentAllocation $allocation) use ($unowned) {
+                $receipt = $allocation->payment?->source === PaymentSource::Import ? $unowned->search($allocation->amount_cents, true) : false;
 
-        // A receipt adopted for anything but its payment is taken for that of an imported one.
-        $importedCents = max(0, $importedCents - (int) $receipts->intersect($adopted)->reject(fn (InvoiceDocumentLink $link) => $ofPayment($link->document))->sum('amount_cents'));
+                if ($receipt !== false) {
+                    $unowned->forget($receipt);
+                }
+
+                return $receipt !== false;
+            })
+            ->sum('amount_cents');
 
         // One issued after the adoption is not in what Moloni showed then, when it said which were.
         $shownIds = $snapshot['reverse_document_ids'] ?? [];
         $shownCents = (int) $adopted->filter(fn (InvoiceDocumentLink $link) => $shownIds === [] || in_array($link->document?->document_id, $shownIds))->sum('amount_cents');
-        $unrecordedCents = max(0, ($snapshot['reconciled_cents'] ?? 0) - $shownCents - $importedCents);
-        $owedCents = max(0, $invoice->outstandingCents() - $paidCents - $importedCents - $unrecordedCents);
+        $unrecordedCents = max(0, ($snapshot['reconciled_cents'] ?? 0) - $shownCents);
+        $owedCents = max(0, $balanceCents - $waitingCents - $unrecordedCents);
 
         if ($amountCents <= $owedCents) {
             return;
@@ -200,7 +215,7 @@ class Billing
         ];
 
         throw new DocumentNotIssuable($unrecordedCents > 0 && $invoice->type === DocumentType::Invoice
-            ? __(':payable cannot be charged :amount, only :owed: Moloni shows :settled settled on :document that is not recorded here. Import that payment and adopt its receipt, or adopt the credit note.', [
+            ? __(':payable cannot be charged :amount, only :owed: Moloni shows :settled settled on :document by documents not adopted here. Adopt its credit notes, and import its payments and adopt their receipts.', [
                 ...$values,
                 'settled' => number_format($unrecordedCents / 100, 2, '.', ''),
                 'document' => $invoice->document_number ?? $invoice->reference,

@@ -1,8 +1,8 @@
 {
     ":number (due :due)": ":number (em dívida :due)",
-    ":payable cannot be charged :amount, only :owed: Moloni shows :settled settled on :document that is not recorded here. Import that payment and adopt its receipt, or adopt the credit note.": "Não se pode cobrar :amount a :payable, só :owed: o Moloni mostra :settled já liquidados em :document que não estão registados aqui. Importe esse pagamento e adote o recibo dele, ou adote a nota de crédito.",
+    ":payable cannot be charged :amount, only :owed: Moloni shows :settled settled on :document by documents not adopted here. Adopt its credit notes, and import its payments and adopt their receipts.": "Não se pode cobrar :amount a :payable, só :owed: o Moloni mostra :settled já liquidados em :document por documentos que não estão adotados aqui. Adote as notas de crédito dele, e importe os pagamentos e adote os recibos deles.",
     ":payable cannot be charged :amount: its Moloni document only has :owed left to pay.": "Não se pode cobrar :amount a :payable: o seu documento Moloni só tem :owed por pagar.",
-    ":payable cannot be charged: Moloni issued :document for another total than expected. Check it in Moloni, then cancel or reissue it.": "Não se pode cobrar :payable: o Moloni emitiu :document com um total diferente do esperado. Verifique-o no Moloni e depois cancele-o ou volte a emiti-lo.",
+    ":payable cannot be charged: Moloni issued :document for another total than expected. Check it in Moloni, then cancel it there and issue it again.": "Não se pode cobrar :payable: o Moloni emitiu :document com um total diferente do esperado. Verifique-o no Moloni e depois cancele-o lá e volte a emiti-lo.",
     ":payable cannot be invoiced: :reason": ":payable não pode ser faturada: :reason",
     ":payable cannot be invoiced: its invoice data could not be read.": ":payable não pode ser faturada: não foi possível ler os seus dados de faturação.",
     ":payable has a total of :total, but its Moloni document has :invoiced.": ":payable tem um total de :total, mas o seu documento Moloni tem :invoiced.",
