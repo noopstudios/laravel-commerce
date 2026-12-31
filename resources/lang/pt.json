@@ -2,6 +2,7 @@
     ":number (due :due)": ":number (em dívida :due)",
     ":payable cannot be charged :amount: its Moloni document only has :owed left to pay.": "Não se pode cobrar :amount a :payable: o seu documento Moloni só tem :owed por pagar.",
     ":payable cannot be invoiced: :reason": ":payable não pode ser faturada: :reason",
+    ":payable cannot be invoiced: its invoice data could not be read.": ":payable não pode ser faturada: não foi possível ler os seus dados de faturação.",
     ":payable has a total of :total, but its Moloni document has :invoiced.": ":payable tem um total de :total, mas o seu documento Moloni tem :invoiced.",
     "A Multibanco reference is requested from EuPago. Send it to the customer.": "É pedida uma referência Multibanco à EuPago. Envie-a ao cliente.",
     "A new pro-forma of this order is issued in Moloni.": "É emitida no Moloni uma nova fatura pró-forma desta encomenda.",

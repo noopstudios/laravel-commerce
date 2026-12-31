@@ -13,6 +13,7 @@ use InvalidArgumentException;
 use Livewire\Component;
 use Noop\Commerce\Eupago\EupagoBridge;
 use Noop\Commerce\Exceptions\CommerceException;
+use Noop\Commerce\Exceptions\DocumentNotIssuable;
 use Noop\Commerce\Filament\Resources\Orders\OrderDocuments;
 use Noop\Moloni\Exceptions\MoloniException;
 use Throwable;
@@ -51,6 +52,11 @@ trait CallsCommerce
             // InvalidArgumentException only because Moloni's receipt and credit-note validation throws it.
         } catch (CommerceException|MoloniException|InvalidArgumentException $e) {
             $message = $e->getMessage();
+
+            // The message hides an unexpected error behind it, so the log must have it.
+            if ($e instanceof DocumentNotIssuable && $e->getPrevious() !== null) {
+                report($e);
+            }
         } catch (Throwable $e) {
             $message = app(EupagoBridge::class)->failureMessage($e) ?? throw $e;
         }

@@ -5,10 +5,12 @@ namespace Noop\Commerce;
 use Closure;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
+use InvalidArgumentException;
 use Noop\Commerce\Contracts\Payable;
 use Noop\Commerce\Enums\BillingFlow;
 use Noop\Commerce\Enums\OrderStatus;
 use Noop\Commerce\Enums\PaymentSource;
+use Noop\Commerce\Exceptions\CommerceException;
 use Noop\Commerce\Exceptions\DocumentNotIssuable;
 use Noop\Commerce\Models\Order;
 use Noop\Commerce\Models\Payment;
@@ -20,6 +22,7 @@ use Noop\Moloni\Data\PaymentData;
 use Noop\Moloni\Enums\DocumentStatus;
 use Noop\Moloni\Enums\DocumentType;
 use Noop\Moloni\Events\DocumentIssued;
+use Noop\Moloni\Exceptions\MoloniException;
 use Noop\Moloni\Facades\Moloni;
 use Noop\Moloni\Models\InvoiceDocument;
 use Throwable;
@@ -153,8 +156,11 @@ class Billing
         try {
             $data = $payable->toInvoiceData();
             app(Platform::class)->assertRequestable(Moloni::referenceFor($payable), $data);
-        } catch (Throwable $e) { // toInvoiceData() is the host's: it may throw anything.
+        } catch (MoloniException|CommerceException|InvalidArgumentException $e) {
             throw new DocumentNotIssuable(__(':payable cannot be invoiced: :reason', ['payable' => $payable->paymentLabel(), 'reason' => $e->getMessage()]), previous: $e);
+        } catch (Throwable $e) {
+            // The host's toInvoiceData() may throw anything, SQL included: only for the log.
+            throw new DocumentNotIssuable(__(':payable cannot be invoiced: its invoice data could not be read.', ['payable' => $payable->paymentLabel()]), previous: $e);
         }
 
         self::assertSameTotal($payable, $data->totalCents());

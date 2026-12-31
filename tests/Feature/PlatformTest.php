@@ -442,7 +442,8 @@ it('refuses to charge a host payable whose invoice data cannot be read', functio
         $refusal = $e;
     }
 
-    expect($refusal?->getMessage())->toContain('The booking has no room.')
+    expect($refusal)->not->toBeNull()
+        ->and($refusal?->getMessage())->not->toContain('The booking has no room.')
         ->and($refusal?->getPrevious())->toBeInstanceOf(RuntimeException::class)
         ->and(PaymentAttempt::query()->count())->toBe(0);
 });
