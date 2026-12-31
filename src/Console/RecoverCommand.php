@@ -49,7 +49,8 @@ class RecoverCommand extends Command
                 }
             } catch (DocumentNotIssuable $e) {
                 // Asking again changes nothing until someone acts: reported once, not every run.
-                if (Cache::add("commerce-not-issuable:{$type}:{$id}", true, now()->addDays(2))) {
+                // Without a cache, every run: throwing here would stop the others.
+                if (rescue(fn () => Cache::add("commerce-not-issuable:{$type}:{$id}", true, now()->addDays(2)), true, report: false)) {
                     report($e);
                 }
 

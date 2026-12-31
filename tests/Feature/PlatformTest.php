@@ -2,6 +2,7 @@
 
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Exceptions;
 use Noop\Commerce\Billing;
 use Noop\Commerce\Enums\BillingFlow;
@@ -495,6 +496,24 @@ it('charges the whole order when its adopted invoice is a cent more', function (
     platformAdopt($order, DocumentType::Invoice, 3017);
 
     expect(Commerce::multibanco($order)->getAttribute('amount_cents'))->toBe(3016);
+});
+
+it('recovers the other payables when the cache fails', function () {
+    Exceptions::fake();
+    Moloni::fake();
+    [$stale, $order] = platformWithoutSync(function () {
+        $stale = platformOrder(BillingFlow::InvoiceFirst);
+        config(['moloni.platform' => 'on']);
+
+        return [$stale, platformOrder(BillingFlow::InvoiceFirst)];
+    });
+    Cache::partialMock()->shouldReceive('add')->andThrow(new RuntimeException('The cache is down'));
+
+    Artisan::call('commerce:recover');
+
+    Exceptions::assertReported(DocumentNotIssuable::class);
+    expect(platformDocument($stale, DocumentType::Invoice))->toBeNull()
+        ->and(platformDocument($order, DocumentType::Invoice)?->status)->toBe(DocumentStatus::Issued);
 });
 
 it('settles an order paid under the other platform with the invoice issued by hand', function (BillingFlow $flow, DocumentType $type, int $receipts) {
