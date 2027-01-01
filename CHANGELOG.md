@@ -2,6 +2,12 @@
 
 Todas as alterações relevantes deste pacote ficam aqui. O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-PT/1.1.0/).
 
+## 0.3.1 — 2027-01-01
+
+### Alterado
+
+- Testado com o `laravel-eupago` 0.3, que permite referências Multibanco sem data-limite: o `expires_at` de uma tentativa de pagamento pode ser `null` e o painel mostra `-`. O `laravel-eupago` 0.2 continua a servir.
+
 ## 0.3.0 — 2026-12-31
 
 Acrescenta o suporte ao Moloni ON e passa a exigir o `laravel-moloni` `^0.3.1`, também na plataforma clássica. Não foi retirado nem mudou de nome nenhum método público, evento, configuração ou estado, mas há encomendas que antes passavam e agora são recusadas, e recibos que antes não saíam e agora saem: vê a tabela.

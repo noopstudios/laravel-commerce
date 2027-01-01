@@ -134,7 +134,7 @@ class OrderInfolist
                             TextEntry::make('method')->label(__('Method')),
                             TextEntry::make('amount_cents')->label(__('Amount'))->money('EUR', divideBy: 100),
                             TextEntry::make('status')->label(__('Status'))->badge(),
-                            TextEntry::make('expires_at')->label(__('Expires at'))->dateTime(),
+                            TextEntry::make('expires_at')->label(__('Expires at'))->dateTime()->placeholder('-'),
                             TextEntry::make('entity')->label(__('Entity'))->placeholder('-'),
                             TextEntry::make('reference')->label(__('Reference'))->placeholder('-'),
                             TextEntry::make('paid_at')->label(__('Paid at'))->dateTime()->placeholder('-'),

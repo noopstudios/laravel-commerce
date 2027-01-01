@@ -48,7 +48,7 @@ class EupagoBridge
      * The payable's EuPago payment attempts, oldest first, as plain values; none when laravel-eupago
      * is not installed.
      *
-     * @return Collection<int, array{method: string, amount_cents: int, entity: string|null, reference: string|null, status: string, expires_at: Carbon, paid_at: Carbon|null, error_message: string|null}>
+     * @return Collection<int, array{method: string, amount_cents: int, entity: string|null, reference: string|null, status: string, expires_at: Carbon|null, paid_at: Carbon|null, error_message: string|null}>
      */
     public function attempts(Model&Payable $payable): Collection
     {

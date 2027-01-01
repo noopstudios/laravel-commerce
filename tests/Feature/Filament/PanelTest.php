@@ -331,7 +331,7 @@ it('shows each EuPago failure with its own message', function (Closure $break, s
     'rejected' => [
         fn () => app()->singleton(EupagoClient::class, fn () => new class extends FakeEupagoClient
         {
-            public function multibanco(string $identifier, int $amountCents, CarbonInterface $until): array
+            public function multibanco(string $identifier, int $amountCents, ?CarbonInterface $until): array
             {
                 throw new EupagoException('EuPago refused the Multibanco reference: invalid entity.', EupagoFailure::Rejected);
             }
@@ -341,7 +341,7 @@ it('shows each EuPago failure with its own message', function (Closure $break, s
     'unknown' => [
         fn () => app()->singleton(EupagoClient::class, fn () => new class extends FakeEupagoClient
         {
-            public function multibanco(string $identifier, int $amountCents, CarbonInterface $until): array
+            public function multibanco(string $identifier, int $amountCents, ?CarbonInterface $until): array
             {
                 throw new RuntimeException('Connection reset.');
             }
