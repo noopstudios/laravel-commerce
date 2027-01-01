@@ -222,8 +222,9 @@ class Commerce
      * Requests a Multibanco reference for the due (or part of it in circuit B). Call it outside any
      * database transaction; EuPago's exception passes through. $expiresOn is a date (time and timezone
      * ignored): the reference is valid until the end of that day in Lisbon; null uses EuPago's default
-     * validity, a past day is refused. A valid pending reference of the same amount comes back
-     * unchanged, with its own validity: read its expires_at.
+     * validity (none, and a null expires_at, when that is null too); a past day is refused. A valid
+     * pending reference of the same amount comes back unchanged, with its own validity (read its
+     * expires_at), except that a request without a deadline only takes one without a deadline.
      *
      * @return Model The pending EuPago payment attempt.
      */
