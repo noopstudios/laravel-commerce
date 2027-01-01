@@ -264,7 +264,7 @@ it('requests a Multibanco reference valid until the end of the given day in Lisb
     // A summer day, when Lisbon is an hour ahead of UTC.
     $attempt = eupagoAttempt(Commerce::multibanco(eupagoOrder(), expiresOn: Date::parse('2099-07-15')));
 
-    expect($attempt->expires_at->timezone('Europe/Lisbon')->toDateTimeString())->toBe('2099-07-15 23:59:59');
+    expect($attempt->expires_at?->timezone('Europe/Lisbon')->toDateTimeString())->toBe('2099-07-15 23:59:59');
 });
 
 it('lets the EuPago exception through', function () {

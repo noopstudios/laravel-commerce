@@ -22,7 +22,7 @@ php artisan migrate   # as migrações são carregadas pelo pacote
 php artisan vendor:publish --tag=commerce-config   # opcional
 ```
 
-O `laravel-eupago` só é preciso para Multibanco e MB WAY (`composer require noopstudios/laravel-eupago`, versão `^0.2`; o pacote recusa versões anteriores); o Filament, só para o painel.
+O `laravel-eupago` só é preciso para Multibanco e MB WAY (`composer require noopstudios/laravel-eupago`, versão `0.2` ou `0.3`; o pacote recusa versões anteriores); o Filament, só para o painel.
 
 ```dotenv
 COMMERCE_ORDER_PREFIX=ORD   # prefixo do número da encomenda: ORD-<id>
@@ -332,7 +332,7 @@ Devolvem a tentativa do `laravel-eupago` (`PaymentAttempt`, com `entity`, `refer
 - Se o Moloni já dava parte de uma fatura adotada como liquidada e isso não está registado aqui, essa parte não se cobra. Adota as notas de crédito, importa os pagamentos e adota os recibos deles; até lá, um pagamento importado sem recibo desconta à parte, porque pode ser outro (ver [Importar pagamentos antigos](#importar-pagamentos-antigos)).
 - Se o Moloni emitiu o documento com outro total (`error_type = total_mismatch`), não se cobra até alguém o ver no Moloni. O aviso não sai sozinho: cancela o documento no Moloni (`Moloni::cancel()` ou a ação do painel) e usa **Emitir documentos** (no circuito A, por pagar, basta cancelar). Se tiver recibos ou notas de crédito, cancela-os primeiro. Evita reemiti-lo: o original continua emitido no Moloni e ficas com dois; se já o fizeste, cancela também o substituído. Se o novo sair com a mesma diferença, cancela-o, emite-o à mão no Moloni pelo total da encomenda e adota-o. Entretanto, um pagamento recebido regista-se na mesma.
 - Sem valor, pede-se a dívida. No circuito A só se aceita a dívida exata; no B, mais de zero e até à dívida.
-- O `$expiresOn` (opcional) é uma data: a referência vale até ao fim desse dia em Lisboa (hora e fuso ignorados; um dia passado é recusado). Com `null` vale o `multibanco_days` do EuPago. Uma referência pendente ainda válida e do mesmo valor volta sem mudar: lê o `expires_at` da tentativa devolvida.
+- O `$expiresOn` (opcional) é uma data: a referência vale até ao fim desse dia em Lisboa (hora e fuso ignorados; um dia passado é recusado). Com `null` vale o `multibanco_days` do EuPago; se também for `null` (`laravel-eupago` 0.3), a referência não tem data-limite e o `expires_at` fica `null`. Uma referência pendente ainda válida e do mesmo valor volta sem mudar: lê o `expires_at` da tentativa devolvida. A exceção é um pedido sem data-limite, que só reutiliza uma referência também sem data-limite: se a que existe ainda vai expirar, cria outra e as duas ficam pagáveis até lá.
 - **Nunca dentro de uma transação de base de dados** (o `laravel-eupago` recusa).
 - Os erros são `Noop\Eupago\Exceptions\EupagoException` com `->type`: `Rejected` (podes tentar outra vez), `Unknown` (resultado incerto: não repitas, a encomenda fica bloqueada até o webhook, a expiração ou um operador a resolverem) e `Blocked` (pedido em curso, tentativa por resolver ou limite atingido). O detalhe está no README do `laravel-eupago`.
 - Quando o EuPago confirma, o pacote regista o pagamento e imputa-o (ver [Fila de revisão](#fila-de-revisão) para o que não se pode imputar).
